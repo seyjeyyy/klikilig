@@ -39,3 +39,23 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Klikilig
+.env*.local
+.env
+!.env.example
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/
+supabase/.branches
+supabase/.temp
+*.db
+*.sqlite
+/tests/fixtures/generated/
+*.webm
+
+# local AI-agent tooling (not part of the app)
+/.agents/
+/.claude/
+/skills-lock.json

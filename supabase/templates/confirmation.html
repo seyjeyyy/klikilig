@@ -1,0 +1,15 @@
+<!-- Supabase Dashboard → Authentication → Emails → "Confirm signup"
+     Subject: Confirm your Klikilig account
+     The link MUST use token_hash so /auth/confirm/<intent> can verify it server-side
+     (works even when Gmail opens it in a different browser than the one used to sign up). -->
+<div style="font-family:Arial,Helvetica,sans-serif;background:#FFF8EF;padding:32px;color:#431820">
+  <div style="max-width:480px;margin:0 auto;background:#FFFCF7;border:1px solid #DAB6AF;border-radius:20px;padding:28px">
+    <p style="font-family:Georgia,serif;font-size:28px;margin:0 0 8px">Klikilig</p>
+    <p style="font-size:16px;line-height:1.5">Tap the button to confirm your email and continue where you left off.</p>
+    <p style="margin:28px 0">
+      <a href="{{ .RedirectTo }}?token_hash={{ .TokenHash }}&type=email"
+         style="background:#B31936;color:#ffffff;text-decoration:none;font-weight:bold;padding:14px 22px;border-radius:999px;display:inline-block">Confirm email address</a>
+    </p>
+    <p style="font-size:13px;color:#6b4148">If you didn’t sign up for Klikilig, you can ignore this email.</p>
+  </div>
+</div>

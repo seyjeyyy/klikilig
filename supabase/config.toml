@@ -1,0 +1,24 @@
+# Local Supabase CLI settings (`supabase start`). Hosted projects: mirror these in the dashboard (see README).
+project_id = "klikilig"
+
+[auth]
+site_url = "http://localhost:3000"
+additional_redirect_urls = ["http://localhost:3000/auth/confirm/**", "http://127.0.0.1:3000/auth/confirm/**"]
+jwt_expiry = 3600
+enable_signup = true
+
+[auth.email]
+enable_signup = true
+enable_confirmations = true
+double_confirm_changes = true
+
+[auth.email.template.confirmation]
+subject = "Confirm your Klikilig account"
+content_path = "./supabase/templates/confirmation.html"
+
+[auth.email.template.recovery]
+subject = "Reset your Klikilig password"
+content_path = "./supabase/templates/recovery.html"
+
+[realtime]
+enabled = true
