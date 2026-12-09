@@ -4,9 +4,9 @@ import { SiteFooter } from "@/components/SiteFooter";
 import { SiteHeader } from "@/components/SiteHeader";
 
 const STEPS = [
-  { n: "1", title: "Invite your person", body: "Create a private room and send one link through Messenger, WhatsApp, SMS — wherever you talk." },
-  { n: "2", title: "Take your photos", body: "Both cameras side by side. Tap Ready, count down together, and make the half-heart line up." },
-  { n: "3", title: "Turn it over", body: "Each of you writes a secret note. Flip the postcard together to read what the other wrote." },
+  { n: "1", title: "Invite your people", body: "Create a private room for 2 to 5 people and send one link through Messenger, WhatsApp, SMS — wherever you talk." },
+  { n: "2", title: "Take your photos", body: "Everyone’s camera side by side. Tap Ready, count down together, and pose as one group shot." },
+  { n: "3", title: "Turn it over", body: "Each of you writes a secret note. Flip the postcard together to read what everyone wrote." },
 ];
 
 export default function Home() {

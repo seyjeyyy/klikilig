@@ -8,13 +8,14 @@ import type { CreateDraft } from "@/lib/continuation";
 import { ADULT_MODE_UI_ENABLED, supabaseConfigured } from "@/lib/env";
 import { friendlyError } from "@/lib/errors";
 import { rememberInviteToken } from "@/lib/invite-store";
+import { LAYOUTS } from "@/lib/booth/compose";
 import { getBrowserSupabase } from "@/lib/supabase/client";
 
-const LAYOUTS = [
-  { id: "strip3", label: "3-photo strip", hint: "Classic" },
-  { id: "strip4", label: "4-photo strip", hint: "One more pose" },
-  { id: "polaroid", label: "Polaroid", hint: "One photo" },
-  { id: "square", label: "Square collage", hint: "Four photos" },
+const SIZES = [
+  { n: 2, label: "Just us two", hint: "Couple booth" },
+  { n: 3, label: "Up to 3", hint: "Small group" },
+  { n: 4, label: "Up to 4", hint: "Barkada" },
+  { n: 5, label: "Up to 5", hint: "Whole squad" },
 ];
 
 export function CreateRoom() {
@@ -24,6 +25,7 @@ export function CreateRoom() {
   const [title, setTitle] = useState("Our photo date");
   const [layout, setLayout] = useState("strip3");
   const [mode, setMode] = useState<"standard" | "adult">("standard");
+  const [size, setSize] = useState(2);
   const [adultEligible, setAdultEligible] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -35,7 +37,7 @@ export function CreateRoom() {
     // Resume a draft saved before signup/login (once).
     fetch("/api/continuation", { cache: "no-store" }).then((r) => r.json()).then((c: { kind: string | null; draft?: CreateDraft }) => {
       if (c.kind === "create" && c.draft) {
-        setTitle(c.draft.title); setLayout(c.draft.layout); setMode(c.draft.mode);
+        setTitle(c.draft.title); setLayout(c.draft.layout); setMode(c.draft.mode); setSize(c.draft.maxMembers ?? 2);
         keyRef.current = c.draft.idempotencyKey;
         setResumed(true);
       }
@@ -53,7 +55,7 @@ export function CreateRoom() {
     e.preventDefault();
     if (busy) return;
     setError(null);
-    const draft: CreateDraft = { title: title.trim().slice(0, 60) || "Our photo date", layout, mode, idempotencyKey: keyRef.current };
+    const draft: CreateDraft = { title: title.trim().slice(0, 60) || "Our photo date", layout, mode, idempotencyKey: keyRef.current, maxMembers: mode === "adult" ? 2 : size };
     if (!user) {
       setBusy(true);
       await fetch("/api/continuation", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "create", draft }) }).catch(() => undefined);
@@ -62,7 +64,7 @@ export function CreateRoom() {
     }
     setBusy(true);
     const { data, error } = await getBrowserSupabase().rpc("create_room", {
-      p_title: draft.title, p_layout: draft.layout, p_mode: draft.mode, p_idempotency_key: draft.idempotencyKey,
+      p_title: draft.title, p_layout: draft.layout, p_mode: draft.mode, p_idempotency_key: draft.idempotencyKey, p_max_members: draft.maxMembers ?? 2,
     });
     if (error) { setBusy(false); setError(friendlyError(error, "We couldn’t create your room. Check your connection and try again.")); return; }
     const row = (data as { room_id: string; invite_token: string | null }[])[0];
@@ -86,8 +88,21 @@ export function CreateRoom() {
             <div>
               <label htmlFor="title" className="label">Room title <span className="font-normal text-ink-soft">(optional)</span></label>
               <input id="title" className="field" maxLength={60} value={title} onChange={(e) => setTitle(e.target.value)} />
-              <p className="hint mt-1">Only you and your partner see this.</p>
+              <p className="hint mt-1">Only people in the booth see this.</p>
             </div>
+            <fieldset>
+              <legend className="label">How many people?</legend>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {SIZES.map((s) => (
+                  <label key={s.n} className={`cursor-pointer rounded-2xl border-2 p-3 ${size === s.n && mode !== "adult" ? "border-cherry bg-blush" : "border-rose bg-white"} ${mode === "adult" && s.n !== 2 ? "opacity-50" : ""}`}>
+                    <input type="radio" name="size" value={s.n} checked={size === s.n} disabled={mode === "adult" && s.n !== 2} onChange={() => setSize(s.n)} className="sr-only" />
+                    <span className="block font-semibold">{s.label}</span>
+                    <span className="text-sm text-ink-soft">{s.hint}</span>
+                  </label>
+                ))}
+              </div>
+              <p className="hint mt-1">Everyone joins with one link. You can change this later in the booth.</p>
+            </fieldset>
             <fieldset>
               <legend className="label">Starting layout</legend>
               <div className="grid grid-cols-2 gap-2">
@@ -110,7 +125,7 @@ export function CreateRoom() {
                 </label>
                 {ADULT_MODE_UI_ENABLED && user && adultEligible && (
                   <label className={`cursor-pointer rounded-2xl border-2 p-3 ${mode === "adult" ? "border-cherry bg-blush" : "border-rose bg-white"}`}>
-                    <input type="radio" name="mode" checked={mode === "adult"} onChange={() => setMode("adult")} className="sr-only" />
+                    <input type="radio" name="mode" checked={mode === "adult"} onChange={() => { setMode("adult"); setSize(2); }} className="sr-only" />
                     <span className="block font-semibold">Adult private (18+)</span>
                     <span className="text-sm text-ink-soft">For two verified adults. Separate consent for camera, each shot and each download. Nothing is saved on the device.</span>
                   </label>

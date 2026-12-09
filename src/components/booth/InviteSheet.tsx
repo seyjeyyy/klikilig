@@ -7,9 +7,12 @@ import { friendlyError } from "@/lib/errors";
 import { inviteUrl, recallInviteToken, rememberInviteToken } from "@/lib/invite-store";
 import { getBrowserSupabase } from "@/lib/supabase/client";
 
-type Props = { open: boolean; onClose: () => void; roomId: string; guestJoined: boolean; expiresAt: string | null; onRotated?: () => void };
+type Props = { open: boolean; onClose: () => void; roomId: string; memberCount: number; maxMembers: number; expiresAt: string | null; onRotated?: () => void };
 
-export function InviteSheet({ open, onClose, roomId, guestJoined, expiresAt, onRotated }: Props) {
+export function InviteSheet({ open, onClose, roomId, memberCount, maxMembers, expiresAt, onRotated }: Props) {
+  const full = memberCount >= maxMembers;
+  const group = maxMembers > 2;
+  const spots = Math.max(0, maxMembers - memberCount);
   const [token, setToken] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [manual, setManual] = useState(false);
@@ -73,12 +76,12 @@ export function InviteSheet({ open, onClose, roomId, guestJoined, expiresAt, onR
   };
 
   return (
-    <Dialog open={open} onClose={onClose} title="Invite your person" labelledBy="invite-title">
-      {guestJoined ? (
-        <p role="status" className="rounded-2xl bg-blush p-4 font-semibold">Your partner joined ♡ You’re both in the booth.</p>
+    <Dialog open={open} onClose={onClose} title={group ? "Invite your group" : "Invite your person"} labelledBy="invite-title">
+      {full ? (
+        <p role="status" className="rounded-2xl bg-blush p-4 font-semibold">{group ? `The booth is full ♡ All ${maxMembers} of you are in.` : "Your partner joined ♡ You’re both in the booth."}</p>
       ) : (
         <>
-          <p className="text-ink-soft">Send this private link. It works once, for one person{expiresAt ? `, until ${new Date(expiresAt).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" })}` : ""}.</p>
+          <p className="text-ink-soft">Send this private link. {group ? `Everyone can use the same link — ${spots} ${spots === 1 ? "spot" : "spots"} left (${memberCount} of ${maxMembers} here)` : "It works for one person"}{expiresAt ? `, until ${new Date(expiresAt).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" })}` : ""}.</p>
           {error && <p role="alert" className="error-text mt-3">{error}</p>}
           {url ? (
             <div className="mt-4 grid gap-2">
@@ -96,20 +99,20 @@ export function InviteSheet({ open, onClose, roomId, guestJoined, expiresAt, onR
                 </div>
               )}
               <p role="status" aria-live="polite" className="min-h-6 text-center text-sm font-semibold text-emerald-800">{status}</p>
-              <p className="text-center text-sm text-ink-soft">Waiting for your partner… Sharing doesn’t mean they’ve joined — we’ll tell you when they do.</p>
-              <button className="btn btn-ghost mt-2 rounded-full text-sm text-ink-soft" onClick={() => setConfirmReplace(true)}>Replace unused link</button>
+              <p className="text-center text-sm text-ink-soft">{group ? "Waiting for people to join…" : "Waiting for your partner…"} Sharing doesn’t mean they’ve joined — we’ll tell you when they do.</p>
+              <button className="btn btn-ghost mt-2 rounded-full text-sm text-ink-soft" onClick={() => setConfirmReplace(true)}>Replace link</button>
             </div>
           ) : (
             <div className="mt-4 rounded-2xl border border-rose bg-white p-4">
               <p className="font-semibold">This device doesn’t have your original link.</p>
-              <p className="mt-1 text-sm text-ink-soft">For privacy we only keep a fingerprint of it. If you already sent it, your partner can still use it. Or create a new one — the old one will stop working.</p>
+              <p className="mt-1 text-sm text-ink-soft">For privacy we only keep a fingerprint of it. If you already sent it, it still works. Or create a new one — the old one will stop working.</p>
               <button className="btn btn-primary mt-3 w-full" onClick={() => setConfirmReplace(true)}>Create replacement link</button>
             </div>
           )}
           {confirmReplace && (
             <div role="alertdialog" aria-labelledby="replace-title" className="mt-4 rounded-2xl border border-cherry/50 bg-blush p-4">
               <p id="replace-title" className="font-semibold">Replace the link?</p>
-              <p className="mt-1 text-sm">The previous link will stop working immediately. Anyone you already sent it to will need the new one.</p>
+              <p className="mt-1 text-sm">The previous link will stop working immediately. Anyone who already joined stays in. People you sent it to but who haven’t joined will need the new one.</p>
               <div className="mt-3 flex gap-2">
                 <button className="btn btn-primary flex-1" onClick={replace} disabled={busy}>{busy ? "Replacing…" : "Replace link"}</button>
                 <button className="btn btn-secondary flex-1" onClick={() => setConfirmReplace(false)}>Cancel</button>

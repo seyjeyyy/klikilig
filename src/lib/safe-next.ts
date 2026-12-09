@@ -1,5 +1,5 @@
 /** Same-site destinations the auth flow may return to. Everything else falls back. */
-const ALLOWED_PREFIXES = ["/dashboard", "/invite", "/create", "/room/", "/strips", "/settings", "/reset-password"];
+const ALLOWED_PREFIXES = ["/dashboard", "/invite", "/create", "/room/", "/strips", "/settings", "/profile", "/reset-password"];
 
 export function safeNext(raw: string | null | undefined, fallback = "/dashboard"): string {
   if (!raw || typeof raw !== "string") return fallback;

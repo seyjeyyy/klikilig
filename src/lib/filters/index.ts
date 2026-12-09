@@ -31,7 +31,7 @@ type Op =
   | { t: "scanlines"; v: number; lines: number }
   | { t: "gamma"; v: number };
 
-export type FilterCollection = "Original" | "Soft & romantic" | "Vintage film" | "Black & white" | "Color & mood" | "Creative effects";
+export type FilterCollection = "Original" | "Soft & romantic" | "Vintage film" | "Black & white" | "Color & mood" | "Creative effects" | "Pop & party" | "Seasons";
 
 export type FilterDef = { id: string; name: string; collection: FilterCollection; ops: Op[] };
 
@@ -82,11 +82,27 @@ export const FILTERS: FilterDef[] = [
   { id: "pixel", name: "Pixel", collection: "Creative effects", ops: [{ t: "pixelate", cells: 28 }] },
   { id: "fisheye", name: "Fisheye", collection: "Creative effects", ops: [{ t: "fisheye", v: 0.55 }] },
   { id: "light-leak", name: "Light Leak", collection: "Creative effects", ops: [{ t: "leak", c: hex("#ff6a3d"), a: 0.6, angle: Math.PI / 4 }] },
+
+  // Pop & party
+  { id: "candy", name: "Candy", collection: "Pop & party", ops: [{ t: "saturate", v: 1.45 }, { t: "tint", c: hex("#ff6fb5"), a: 0.16 }, { t: "brightness", v: 0.05 }] },
+  { id: "bubblegum", name: "Bubblegum", collection: "Pop & party", ops: [{ t: "duotone", dark: hex("#5b1a8f"), light: hex("#ffd1ec") }, { t: "brightness", v: 0.03 }] },
+  { id: "y2k", name: "Y2K", collection: "Pop & party", ops: [{ t: "split", shadow: hex("#00b3ff"), highlight: hex("#ff9ce6"), a: 0.35 }, { t: "bloom", v: 0.4, r: 0.02 }, { t: "saturate", v: 1.2 }] },
+  { id: "disco", name: "Disco", collection: "Pop & party", ops: [{ t: "rgbshift", v: 0.012 }, { t: "saturate", v: 1.5 }, { t: "leak", c: hex("#c04dff"), a: 0.35, angle: (3 * Math.PI) / 4 }] },
+  { id: "comic", name: "Comic", collection: "Pop & party", ops: [{ t: "contrast", v: 1.7 }, { t: "saturate", v: 1.6 }, { t: "tint", c: hex("#ffe14d"), a: 0.08 }] },
+  { id: "glow", name: "Glow", collection: "Pop & party", ops: [{ t: "bloom", v: 0.9, r: 0.04 }, { t: "brightness", v: 0.08 }, { t: "tint", c: hex("#fff3c4"), a: 0.12 }] },
+
+  // Seasons
+  { id: "pasko", name: "Pasko", collection: "Seasons", ops: [{ t: "split", shadow: hex("#1f6b3a"), highlight: hex("#ff5a5a"), a: 0.28 }, { t: "tint", c: hex("#ffd27a"), a: 0.08 }, { t: "vignette", v: 0.3 }] },
+  { id: "tag-ulan", name: "Tag-ulan", collection: "Seasons", ops: [{ t: "saturate", v: 0.6 }, { t: "contrast", v: 0.9 }, { t: "tint", c: hex("#7aa6c2"), a: 0.25 }, { t: "gradient", top: hex("#5d6f7f"), bottom: hex("#b9c8d3"), a: 0.18 }] },
+  { id: "autumn", name: "Autumn", collection: "Seasons", ops: [{ t: "matrix", m: [1.1, 0.05, 0, 0.02, 0, 0.95, 0, 0, 0, 0, 0.75, 0] }, { t: "tint", c: hex("#c8642a"), a: 0.22 }, { t: "saturate", v: 1.1 }] },
+  { id: "winter", name: "Winter", collection: "Seasons", ops: [{ t: "saturate", v: 0.7 }, { t: "tint", c: hex("#cfe6ff"), a: 0.3 }, { t: "brightness", v: 0.06 }] },
+  { id: "summer", name: "Summer", collection: "Seasons", ops: [{ t: "saturate", v: 1.3 }, { t: "brightness", v: 0.06 }, { t: "gradient", top: hex("#ffd23d"), bottom: hex("#33c4ff"), a: 0.22 }] },
+  { id: "midnight", name: "Midnight", collection: "Seasons", ops: [{ t: "brightness", v: -0.08 }, { t: "tint", c: hex("#1b2a6b"), a: 0.32 }, { t: "contrast", v: 1.15 }, { t: "vignette", v: 0.5 }] },
 ];
 
 export const FILTER_IDS = FILTERS.map((f) => f.id);
 export const FILTER_BY_ID = new Map(FILTERS.map((f) => [f.id, f]));
-export const COLLECTIONS: FilterCollection[] = ["Soft & romantic", "Vintage film", "Black & white", "Color & mood", "Creative effects"];
+export const COLLECTIONS: FilterCollection[] = ["Soft & romantic", "Vintage film", "Black & white", "Color & mood", "Creative effects", "Pop & party", "Seasons"];
 
 export function getFilter(id: string): FilterDef {
   return FILTER_BY_ID.get(id) ?? FILTERS[0];

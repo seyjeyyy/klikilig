@@ -12,6 +12,10 @@ import { beforeAll, describe, expect, it } from "vitest";
 const HOST = "11111111-1111-4111-8111-111111111111";
 const GUEST = "22222222-2222-4222-8222-222222222222";
 const OTHER = "33333333-3333-4333-8333-333333333333";
+const P4 = "44444444-4444-4444-8444-444444444444";
+const P5 = "55555555-5555-4555-8555-555555555555";
+const P6 = "66666666-6666-4666-8666-666666666666";
+const P7 = "77777777-7777-4777-8777-777777777777";
 let db: PGlite;
 
 const STUBS = `
@@ -43,16 +47,17 @@ async function rpcError(user: string | null, sql: string, params: unknown[] = []
 beforeAll(async () => {
   db = new PGlite({ extensions: { pgcrypto } });
   await db.exec(STUBS);
-  const migration = readFileSync(join(__dirname, "../../supabase/migrations/20261209000001_klikilig_core.sql"), "utf8");
-  await db.exec(migration);
-  for (const [id, name] of [[HOST, "Ria"], [GUEST, "Migs"], [OTHER, "Stranger"]]) {
+  for (const file of ["20261209000001_klikilig_core.sql", "20261209000002_group_booth_profiles.sql"]) {
+    await db.exec(readFileSync(join(__dirname, "../../supabase/migrations", file), "utf8"));
+  }
+  for (const [id, name] of [[HOST, "Ria"], [GUEST, "Migs"], [OTHER, "Stranger"], [P4, "Ana"], [P5, "Ben"], [P6, "Cara"], [P7, "Dan"]]) {
     await db.query(`insert into auth.users (id, raw_user_meta_data) values ($1, $2)`, [id, JSON.stringify({ display_name: name })]);
   }
 }, 60_000);
 
 type Created = { room_id: string; invite_token: string | null; created: boolean };
-const create = (user: string, key: string, layout = "strip3", mode = "standard") =>
-  rpc<Created[]>(user, `select * from public.create_room($1, $2, $3, $4)`, ["Our photo date", layout, mode, key]);
+const create = (user: string, key: string, layout = "strip3", mode = "standard", max = 2) =>
+  rpc<Created[]>(user, `select * from public.create_room($1, $2, $3, $4, $5)`, ["Our photo date", layout, mode, key, max]);
 
 describe("database operations", () => {
   let roomId = "";
@@ -113,18 +118,20 @@ describe("database operations", () => {
     expect(n[0].n).toBe(1);
   });
 
-  it("exactly one guest is admitted; a second person gets seat_taken; the admitted guest can reconnect", async () => {
+  it("a two-person booth admits one guest; the next person gets room_full; the admitted guest can reconnect", async () => {
     const rows = await rpc<{ accept_invite: string }[]>(GUEST, `select public.accept_invite($1)`, [token]);
     expect(rows[0].accept_invite).toBe(roomId);
-    expect(await rpcError(OTHER, `select public.accept_invite($1)`, [token])).toContain("seat_taken");
+    expect(await rpcError(OTHER, `select public.accept_invite($1)`, [token])).toContain("room_full");
+    const insp = await rpc<{ inspect_invite: { status: string } }[]>(OTHER, `select public.inspect_invite($1)`, [token]);
+    expect(insp[0].inspect_invite.status).toBe("full");
     const again = await rpc<{ accept_invite: string }[]>(GUEST, `select public.accept_invite($1)`, [token]);
     expect(again[0].accept_invite).toBe(roomId);
     const seats = await rpc<{ seat: string }[]>(null, `select seat from public.room_members where room_id = $1 order by seat`, [roomId]);
     expect(seats.map((s) => s.seat)).toEqual(["guest", "host"]);
   });
 
-  it("a third seat cannot be claimed even by inserting directly", async () => {
-    expect(await rpcError(null, `insert into public.room_members (room_id, user_id, seat) values ($1, $2, 'guest')`, [roomId, OTHER])).toMatch(/duplicate|unique/);
+  it("a taken position cannot be claimed even by inserting directly", async () => {
+    expect(await rpcError(null, `insert into public.room_members (room_id, user_id, seat, position) values ($1, $2, 'guest', 1)`, [roomId, OTHER])).toMatch(/duplicate|unique/);
   });
 
   it("capture requires both participants to be ready", async () => {
@@ -140,7 +147,7 @@ describe("database operations", () => {
     const [b] = await rpc<{ id: string }[]>(HOST, `select * from public.schedule_capture($1, 0)`, [roomId]);
     expect(b.id).toBe(a.id);
     expect(a.attempt).toBe(1);
-    expect(Object.keys(a.frozen.members).sort()).toEqual(["guest", "host"]);
+    expect(Object.keys(a.frozen.members).sort()).toEqual(["0", "1"]);
     const n = await rpc<{ n: number }[]>(null, `select count(*)::int n from public.capture_rounds where room_id = $1 and status = 'scheduled'`, [roomId]);
     expect(n[0].n).toBe(1);
     // Settings are frozen during a countdown.
@@ -164,8 +171,7 @@ describe("database operations", () => {
     expect(await rpcError(OTHER, `select public.set_ready($1, true)`, [roomId])).toContain("not_a_member");
   });
 
-  it("rotation invalidates the old link atomically and is blocked once the guest joined", async () => {
-    expect(await rpcError(HOST, `select public.rotate_invite($1)`, [roomId])).toContain("guest_already_joined");
+  it("rotation invalidates the old link atomically; members who joined stay", async () => {
     const [fresh] = await create(HOST, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
     const rows = await rpc<{ rotate_invite: string }[]>(HOST, `select public.rotate_invite($1)`, [fresh.room_id]);
     const newToken = rows[0].rotate_invite;
@@ -245,6 +251,62 @@ describe("database operations", () => {
     expect((await check(GUEST, `room:${roomId}`))[0].ok).toBe(true);
     expect((await check(OTHER, `room:${roomId}`))[0].ok).toBe(false);
     expect((await check(GUEST, `room:not-a-uuid`))[0].ok).toBe(false);
+  });
+
+  it("group booth: up to 5 people, lowest free position, everyone must be ready", async () => {
+    const [g] = await create(HOST, "abababab-abab-4bab-8bab-abababababab", "grid6", "standard", 5);
+    for (const u of [GUEST, P4, P5, P7]) await rpc(u, `select public.accept_invite($1)`, [g.invite_token]);
+    expect(await rpcError(P6, `select public.accept_invite($1)`, [g.invite_token])).toContain("room_full");
+    const pos = await rpc<{ position: number }[]>(null, `select position from public.room_members where room_id = $1 order by position`, [g.room_id]);
+    expect(pos.map((p) => p.position)).toEqual([0, 1, 2, 3, 4]);
+    for (const u of [HOST, GUEST, P4, P5]) await rpc(u, `select public.set_ready($1, true)`, [g.room_id]);
+    expect(await rpcError(HOST, `select * from public.schedule_capture($1, 5)`, [g.room_id])).toContain("not_ready");
+    await rpc(P7, `select public.set_ready($1, true)`, [g.room_id]);
+    const [round] = await rpc<{ id: string; frozen: { positions: number[] } }[]>(HOST, `select * from public.schedule_capture($1, 5)`, [g.room_id]);
+    expect(round.frozen.positions).toEqual([0, 1, 2, 3, 4]);
+    await rpc(HOST, `select public.finish_capture($1, 'cancelled')`, [round.id]);
+    // The host can remove someone; their position is reused by the next person.
+    expect(await rpcError(GUEST, `select public.remove_member($1, $2)`, [g.room_id, P4])).toContain("host_only");
+    await rpc(HOST, `select public.remove_member($1, $2)`, [g.room_id, P4]);
+    expect(await rpcError(HOST, `select public.update_room_settings($1, '{"max_members":3}'::jsonb)`, [g.room_id])).toContain("group_too_small");
+    await rpc(P6, `select public.accept_invite($1)`, [g.invite_token]);
+    const p6 = await rpc<{ position: number }[]>(null, `select position from public.room_members where room_id = $1 and user_id = $2`, [g.room_id, P6]);
+    expect(p6[0].position).toBe(2);
+    const mine = await rpc<{ room_id: string; member_count: number; max_members: number }[]>(GUEST, `select * from public.my_rooms()`);
+    expect(mine.find((r) => r.room_id === g.room_id)).toMatchObject({ member_count: 5, max_members: 5 });
+  });
+
+  it("blocking someone in a group: a guest who blocks leaves; they can't rejoin", async () => {
+    const [g] = await create(HOST, "cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd", "strip3", "standard", 4);
+    for (const u of [GUEST, P4]) await rpc(u, `select public.accept_invite($1)`, [g.invite_token]);
+    await rpc(GUEST, `select public.block_member($1, $2, 'rude')`, [g.room_id, P4]);
+    const left = await rpc<{ user_id: string }[]>(null, `select user_id from public.room_members where room_id = $1 order by position`, [g.room_id]);
+    expect(left.map((m) => m.user_id)).toEqual([HOST, P4]);
+    expect(await rpcError(GUEST, `select public.accept_invite($1)`, [g.invite_token])).toContain("blocked");
+  });
+
+  it("adult private rooms are always exactly two people", async () => {
+    await db.query(`update public.app_config set value = 'true'::jsonb where key = 'adult_private_enabled'`);
+    const [r] = await create(HOST, "efefefef-efef-4fef-8fef-efefefefefef", "strip3", "adult", 5);
+    const rows = await rpc<{ max_members: number }[]>(null, `select max_members from public.rooms where id = $1`, [r.room_id]);
+    expect(rows[0].max_members).toBe(2);
+    expect(await rpcError(HOST, `select public.update_room_settings($1, '{"max_members":3}'::jsonb)`, [r.room_id])).toContain("adult_pair_only");
+    await db.query(`update public.app_config set value = 'false'::jsonb where key = 'adult_private_enabled'`);
+  });
+
+  it("profiles: a user edits only their own name and avatar", async () => {
+    await db.query(`grant usage on schema public to authenticated`);
+    const res = await as(GUEST, async () => {
+      await db.exec(`set role authenticated`);
+      try {
+        await db.query(`update public.profiles set display_name = 'Migo', avatar = '🐱' where id = $1`, [GUEST]);
+        const other = await db.query(`update public.profiles set display_name = 'hacked' where id = $1`, [HOST]);
+        return other.affectedRows;
+      } finally { await db.exec(`reset role`); }
+    });
+    expect(res).toBe(0);
+    const rows = await rpc<{ id: string; display_name: string; avatar: string }[]>(null, `select id, display_name, avatar from public.profiles where id in ($1, $2) order by display_name`, [HOST, GUEST]);
+    expect(rows).toEqual([{ id: GUEST, display_name: "Migo", avatar: "🐱" }, { id: HOST, display_name: "Ria", avatar: "♡" }]);
   });
 
   it("guest leaving frees the seat; my_rooms lists only active rooms for the caller", async () => {

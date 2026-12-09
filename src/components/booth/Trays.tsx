@@ -100,7 +100,7 @@ export function FilterTray(p: FilterProps) {
           <input type="checkbox" className="h-5 w-5 accent-cherry" checked={p.match} disabled={p.disabled} onChange={(e) => p.onMatch(e.target.checked)} />
           Match filters
         </label>
-        {!p.match && p.partnerFilterName && <span className="text-xs text-ink-soft">Partner: {p.partnerFilterName}</span>}
+        {!p.match && p.partnerFilterName && <span className="text-xs text-ink-soft">Theirs: {p.partnerFilterName}</span>}
       </div>
     </div>
   );

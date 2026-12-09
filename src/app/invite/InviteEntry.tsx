@@ -9,10 +9,10 @@ import { getBrowserSupabase } from "@/lib/supabase/client";
 
 type Inspect =
   | { status: "loading" }
-  | { status: "missing" | "invalid" | "expired" | "replaced" | "taken" | "ended" | "blocked" | "error" }
+  | { status: "missing" | "invalid" | "expired" | "replaced" | "taken" | "full" | "ended" | "blocked" | "error" }
   | { status: "own_room" | "already_member"; room_id: string }
   | { status: "valid"; signed_in: false; expires_at: string }
-  | { status: "valid"; signed_in: true; expires_at: string; host_name: string; mode: "standard" | "adult"; adult_eligible: boolean | null };
+  | { status: "valid"; signed_in: true; expires_at: string; host_name: string; mode: "standard" | "adult"; adult_eligible: boolean | null; member_count?: number; max_members?: number };
 
 const TOKEN_RE = /^[A-Za-z0-9_-]{20,128}$/;
 
@@ -94,7 +94,7 @@ export function InviteEntry() {
           <button className="btn btn-secondary mt-3 w-full" onClick={() => navigator.clipboard?.writeText(window.location.href).catch(() => undefined)}>Copy this invitation link</button>
         </div>
       )}
-      <p className="mt-auto pt-8 text-center text-xs text-ink-soft">Opening this page doesn’t use up the invitation. Only “Join this room” does.</p>
+      <p className="mt-auto pt-8 text-center text-xs text-ink-soft">Opening this page doesn’t take a spot. Only “Join this room” does.</p>
     </main>
   );
 }
@@ -137,7 +137,11 @@ function Body({ info, hadFragment, verified, joining, joinError, onJoin, adultAc
         <>
           <p className="text-sm font-semibold uppercase tracking-widest text-cherry">Private invitation</p>
           <h1 className="mt-1 text-4xl leading-tight">{info.host_name} invited you to a photo booth</h1>
-          <p className="mt-3 text-ink-soft">You’ll see each other’s cameras side by side and take a photo strip together. Your camera stays off until you turn it on.</p>
+          <p className="mt-3 text-ink-soft">
+            {(info.max_members ?? 2) > 2
+              ? `It’s a group booth for up to ${info.max_members} people — ${info.member_count ?? 1} already inside. You’ll see everyone’s cameras together and take a photo strip as a group.`
+              : "You’ll see each other’s cameras side by side and take a photo strip together."} Your camera stays off until you turn it on.
+          </p>
           {info.mode === "adult" && (
             info.adult_eligible ? (
               <div className="mt-5 rounded-2xl border border-cherry/40 bg-blush p-4 text-sm">
@@ -168,7 +172,7 @@ function Body({ info, hadFragment, verified, joining, joinError, onJoin, adultAc
       return (
         <>
           <h1 className="text-3xl">This is your own booth’s invitation</h1>
-          <p className="mt-3 text-ink-soft">Send this link to your person — they’ll use it to join you. Opening it yourself doesn’t use it up.</p>
+          <p className="mt-3 text-ink-soft">Send this link to the people you want in your booth — they’ll use it to join you. Opening it yourself doesn’t use it up.</p>
           <button className="btn btn-primary mt-6 w-full" onClick={() => router.push(`/room/${info.room_id}`)}>Open my booth</button>
         </>
       );
@@ -184,6 +188,7 @@ function Body({ info, hadFragment, verified, joining, joinError, onJoin, adultAc
         invalid: ["This invitation link doesn’t work", hadFragment ? "It may have been copied incompletely. Ask your person to send it again." : "Ask your person to send the link again."],
         expired: ["This invitation has expired", "Rooms last 24 hours. Ask your person to create a new room and send a fresh link."],
         replaced: ["This link was replaced", "Your person made a newer link. Ask them to send the latest one."],
+        full: ["This booth is full", "Every spot is taken. Ask the host to make room or to start a new booth."],
         taken: ["Someone already joined", "This booth’s seat is taken. If that wasn’t you, ask your person to check their booth."],
         ended: ["This booth has ended", "Ask your person to create a new room."],
         blocked: ["You can’t join this booth", "This invitation isn’t available to your account."],

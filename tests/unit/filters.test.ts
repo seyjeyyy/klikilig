@@ -14,10 +14,10 @@ const diff = (a: Pixels, b: Pixels) => { let d = 0; for (let i = 0; i < a.data.l
 const isGray = (p: Pixels) => { for (let i = 0; i < p.data.length; i += 4) if (Math.abs(p.data[i] - p.data[i + 1]) > 2 || Math.abs(p.data[i + 1] - p.data[i + 2]) > 2) return false; return true; };
 
 describe("filters", () => {
-  it("has Original plus exactly 30 filters across 5 collections of 6", () => {
+  it("has Original plus exactly 42 filters across 7 collections of 6", () => {
     expect(FILTERS[0].id).toBe("original");
-    expect(FILTERS.length).toBe(31);
-    expect(new Set(FILTER_IDS).size).toBe(31);
+    expect(FILTERS.length).toBe(43);
+    expect(new Set(FILTER_IDS).size).toBe(43);
     for (const c of COLLECTIONS) expect(FILTERS.filter((f) => f.collection === c).length).toBe(6);
   });
 
@@ -29,6 +29,8 @@ describe("filters", () => {
       "Classic Mono", "Noir", "Soft Gray", "Silver", "Matte", "High Contrast",
       "Sakura", "Sunset", "Ocean", "Mint", "Berry", "Neon",
       "VHS", "Grain", "Duotone", "Pixel", "Fisheye", "Light Leak",
+      "Candy", "Bubblegum", "Y2K", "Disco", "Comic", "Glow",
+      "Pasko", "Tag-ulan", "Autumn", "Winter", "Summer", "Midnight",
     ]);
   });
 

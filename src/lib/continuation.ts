@@ -6,13 +6,13 @@
 export const CONTINUATION_COOKIE = "kl_continue";
 export const CONTINUATION_MAX_AGE = 60 * 60; // 1 hour
 
-export type CreateDraft = { title: string; layout: string; mode: "standard" | "adult"; idempotencyKey: string };
+export type CreateDraft = { title: string; layout: string; mode: "standard" | "adult"; idempotencyKey: string; maxMembers?: number };
 export type Continuation =
   | { kind: "invite"; token: string; exp: number }
   | { kind: "create"; draft: CreateDraft; exp: number };
 
 const TOKEN_RE = /^[A-Za-z0-9_-]{20,128}$/;
-const LAYOUTS = new Set(["strip3", "strip4", "polaroid", "square"]);
+const LAYOUTS = new Set(["strip3", "strip4", "strip2", "polaroid", "square", "grid6", "trio"]);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function isInviteToken(t: unknown): t is string {
@@ -35,7 +35,10 @@ export function decodeContinuation(raw: string | undefined, now = Date.now()): C
       if (!LAYOUTS.has(d.layout)) return null;
       if (d.mode !== "standard" && d.mode !== "adult") return null;
       if (typeof d.idempotencyKey !== "string" || !UUID_RE.test(d.idempotencyKey)) return null;
-      return { kind: "create", draft: d, exp: v.exp };
+      const maxMembers = d.maxMembers === undefined ? 2 : d.maxMembers;
+      if (!Number.isInteger(maxMembers) || maxMembers < 2 || maxMembers > 5) return null;
+      if (d.mode === "adult" && maxMembers !== 2) return null;
+      return { kind: "create", draft: { title: d.title, layout: d.layout, mode: d.mode, idempotencyKey: d.idempotencyKey, maxMembers }, exp: v.exp };
     }
   } catch {
     return null;

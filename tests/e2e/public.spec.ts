@@ -21,7 +21,7 @@ test("landing: invitation design, actions, and no camera request", async ({ page
   const preview = page.getByRole("button", { name: "Preview a postcard" });
   await expect(create).toBeVisible();
   await expect(preview).toBeVisible();
-  await expect(page.getByText("Invite your person")).toBeVisible();
+  await expect(page.getByText("Invite your people")).toBeVisible();
   await expect(page.getByText("Take your photos")).toBeVisible();
   await expect(page.getByText("Turn it over", { exact: true })).toBeVisible();
   await expect(page.getByText("Sample illustration — not a real photo")).toBeVisible();

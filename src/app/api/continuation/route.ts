@@ -23,7 +23,8 @@ export async function POST(request: NextRequest) {
   } else if (body?.kind === "create" && body.draft) {
     const draft = body.draft as CreateDraft;
     const candidate = encodeContinuation({ kind: "create", draft, exp });
-    if (decodeContinuation(candidate)) value = candidate;
+    const clean = decodeContinuation(candidate);
+    if (clean) value = encodeContinuation(clean);
   }
   if (!value) return NextResponse.json({ ok: false }, { status: 400, headers: noStore });
   const res = NextResponse.json({ ok: true }, { headers: noStore });

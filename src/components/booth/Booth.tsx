@@ -9,11 +9,11 @@ import { StampMark } from "@/components/Logo";
 import { PostcardFlip3D } from "@/components/PostcardFlip3D";
 import { RequireUser } from "@/components/RequireUser";
 import {
-  buildPair, canvasToBlob, captureHalf, defaultEditor, ensureFonts, renderBack, renderFront, renderPostcardSpread,
-  type EditorState, type Layout,
+  buildGroup, canvasToBlob, captureTile, defaultEditor, ensureFonts, groupRows, renderBack, renderFront, renderPostcardSpread,
+  sanitizeEditor, shotAspect, type EditorState, type Layout,
 } from "@/lib/booth/compose";
 import { normalizeEffects, startLiveEffects, type EffectsState } from "@/lib/booth/effects";
-import { PeerSession, type Seat, type SignalMsg } from "@/lib/booth/peer";
+import { MeshSession, type LinkState, type SignalMsg } from "@/lib/booth/peer";
 import type { Received } from "@/lib/booth/transfer";
 import { friendlyError } from "@/lib/errors";
 import { getFilter } from "@/lib/filters";
@@ -25,11 +25,14 @@ import { InviteSheet } from "./InviteSheet";
 import { StripEditor } from "./StripEditor";
 import { EffectsPanel, FilterTray } from "./Trays";
 import { CAMERA_ERROR_TEXT, useCamera } from "./useCamera";
-import { useRoomSnapshot, type Round } from "./useRoomSnapshot";
+import { useRoomSnapshot, type Member, type Round } from "./useRoomSnapshot";
 
-const PROMPTS = ["Look toward the middle", "Make your partner laugh", "Half-heart — line it up!", "Your best ‘miss you’ face", "Both point at each other", "Pretend you’re sharing a secret"];
-type NoteStatus = "writing" | "sealed" | "skipped" | "none";
-type FinalState = { rev: number; withPostcard: boolean; strip?: Uint8Array; postcard?: Uint8Array; partnerHas: boolean; error?: string };
+const PROMPTS_PAIR = ["Look toward the middle", "Make your partner laugh", "Half-heart — line it up!", "Your best ‘miss you’ face", "Both point at each other", "Pretend you’re sharing a secret"];
+const PROMPTS_GROUP = ["Everyone wave!", "Group hug pose 🤗", "Peace signs ✌️", "Silly faces!", "Point at someone", "Your best ‘miss you’ face", "Act surprised 😮", "Hearts with your hands 🫶"];
+const NOTE_STATUSES = ["writing", "sealed", "skipped", "none"] as const;
+type NoteStatus = (typeof NOTE_STATUSES)[number];
+type FinalState = { rev: number; withPostcard: boolean; strip?: Uint8Array; postcard?: Uint8Array; delivered: number; total: number; error?: string };
+type Live = { id: string; strength: number };
 
 export function Booth({ roomId }: { roomId: string }) {
   return <RequireUser next={`/room/${roomId}`}>{(user) => <BoothInner roomId={roomId} userId={user.id} />}</RequireUser>;
@@ -50,6 +53,7 @@ function useReducedMotion() {
 
 function hashSeed(s: string) { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return h >>> 0; }
 function rpc(fn: string, args: Record<string, unknown>) { return getBrowserSupabase().rpc(fn, args); }
+const done = (s: NoteStatus | undefined) => s === "sealed" || s === "skipped";
 
 function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
   const search = useSearchParams();
@@ -57,59 +61,68 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
   const { state, refresh } = useRoomSnapshot(roomId, true);
   const snap = state.status === "ready" ? state.snap : null;
   const room = snap?.room ?? null;
-  const me = snap?.members.find((m) => m.user_id === userId) ?? null;
-  const partner = snap?.members.find((m) => m.user_id !== userId) ?? null;
-  const mySeat: Seat | null = me?.seat ?? null;
-  const partnerSeat: Seat | null = mySeat === "host" ? "guest" : mySeat === "guest" ? "host" : null;
-  const isHost = mySeat === "host";
+  const members = useMemo(() => snap?.members ?? [], [snap?.members]);
+  const me = members.find((m) => m.user_id === userId) ?? null;
+  const others = useMemo(() => members.filter((m) => m.user_id !== userId), [members, userId]);
+  const myPos = me?.position ?? null;
+  const isHost = me?.seat === "host";
   const isAdult = room?.mode === "adult";
+  const maxMembers = room?.max_members ?? 2;
+  const isGroup = maxMembers > 2;
   const camera = useCamera();
   const reduced = useReducedMotion();
+  const nameOf = useCallback((m: Member | undefined | null) => {
+    if (!m) return "Someone";
+    if (m.user_id === userId) return "You";
+    return snap?.names[m.user_id] || (m.seat === "host" ? "Host" : `Guest ${m.position}`);
+  }, [snap?.names, userId]);
+  const avatarOf = (m: Member) => snap?.avatars[m.user_id] || "♡";
 
   const [error, setError] = useState<string | null>(null);
   const [inviteOpen, setInviteOpen] = useState(search.get("invite") === "1");
   const [menuOpen, setMenuOpen] = useState(false);
   const [tab, setTab] = useState<"filters" | "effects">("filters");
 
-  // ---------------------------------------------------------------- realtime + peer
-  const peerRef = useRef<PeerSession | null>(null);
+  // ---------------------------------------------------------------- realtime + mesh
+  const meshRef = useRef<MeshSession | null>(null);
   const channelRef = useRef<RealtimeChannel | null>(null);
-  const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
-  const [conn, setConn] = useState<{ ice: string; channelOpen: boolean }>({ ice: "new", channelOpen: false });
+  const [streams, setStreams] = useState<Record<string, MediaStream | null>>({});
+  const [links, setLinks] = useState<Record<string, LinkState>>({});
   const [rt, setRt] = useState<"connecting" | "live" | "error">("connecting");
-  const [partnerOnline, setPartnerOnline] = useState(false);
-  const [partnerCam, setPartnerCam] = useState<{ on: boolean; facing: string }>({ on: false, facing: "user" });
-  const handlers = useRef<{ onMessage: (m: Record<string, unknown>) => void; onFile: (r: Received) => void; onChannelOpen: () => void }>({ onMessage: () => {}, onFile: () => {}, onChannelOpen: () => {} });
+  const [online, setOnline] = useState<Set<string>>(new Set());
+  const [cams, setCams] = useState<Record<string, { on: boolean; facing: string }>>({});
+  const handlers = useRef<{ onMessage: (u: string, m: Record<string, unknown>) => void; onFile: (u: string, r: Received) => void; onChannelOpen: (u: string) => void }>({ onMessage: () => {}, onFile: () => {}, onChannelOpen: () => {} });
 
   const poke = useCallback(() => { void channelRef.current?.send({ type: "broadcast", event: "poke", payload: {} }); }, []);
+  const hasSeat = myPos !== null;
 
   useEffect(() => {
-    if (!mySeat) return;
+    if (!hasSeat) return;
     let cancelled = false;
     const sb = getBrowserSupabase();
-    const peer = new PeerSession(mySeat, [{ urls: ["stun:stun.l.google.com:19302"] }], {
-      onRemoteStream: (s) => setRemoteStream(s ? new MediaStream(s.getTracks()) : null),
-      onState: (s) => setConn((prev) => {
-        if (s.channelOpen && !prev.channelOpen) setTimeout(() => handlers.current.onChannelOpen(), 0);
-        return s;
+    const mesh = new MeshSession(userId, myPos ?? 0, [{ urls: ["stun:stun.l.google.com:19302"] }], {
+      onRemoteStream: (u, s) => setStreams((prev) => ({ ...prev, [u]: s ? new MediaStream(s.getTracks()) : null })),
+      onState: (u, s) => setLinks((prev) => {
+        if (s.channelOpen && !prev[u]?.channelOpen) setTimeout(() => handlers.current.onChannelOpen(u), 0);
+        return { ...prev, [u]: s };
       }),
-      onMessage: (m) => handlers.current.onMessage(m),
-      onFile: (r) => handlers.current.onFile(r),
+      onMessage: (u, m) => handlers.current.onMessage(u, m),
+      onFile: (u, r) => handlers.current.onFile(u, r),
       sendSignal: (msg: SignalMsg) => { void channelRef.current?.send({ type: "broadcast", event: "sig", payload: msg }); },
     }, search.get("relay") === "1");
-    peerRef.current = peer;
+    meshRef.current = mesh;
     (async () => {
       const ice = await fetch("/api/turn", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-      if (ice?.iceServers) peer.setIceServers(ice.iceServers);
+      if (ice?.iceServers) mesh.setIceServers(ice.iceServers);
       await sb.realtime.setAuth();
       if (cancelled) return;
-      const ch = sb.channel(`room:${roomId}`, { config: { private: true, broadcast: { self: false }, presence: { key: peer.sessionId } } });
+      const ch = sb.channel(`room:${roomId}`, { config: { private: true, broadcast: { self: false }, presence: { key: mesh.sessionId } } });
       channelRef.current = ch;
-      ch.on("broadcast", { event: "sig" }, ({ payload }) => { void peer.handleSignal(payload as SignalMsg).catch(() => undefined); })
+      ch.on("broadcast", { event: "sig" }, ({ payload }) => { void mesh.handleSignal(payload as SignalMsg).catch(() => undefined); })
         .on("broadcast", { event: "poke" }, () => { void refresh(); })
         .on("presence", { event: "sync" }, () => {
           const st = ch.presenceState<{ user_id: string }>();
-          setPartnerOnline(Object.values(st).flat().some((p) => p.user_id !== userId));
+          setOnline(new Set(Object.values(st).flat().map((p) => p.user_id).filter((u) => u !== userId)));
         })
         .on("postgres_changes", { event: "*", schema: "public", table: "room_members", filter: `room_id=eq.${roomId}` }, () => { void refresh(); })
         .on("postgres_changes", { event: "*", schema: "public", table: "capture_rounds", filter: `room_id=eq.${roomId}` }, () => { void refresh(); })
@@ -118,28 +131,36 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
           if (status === "SUBSCRIBED") {
             setRt("live");
             void ch.track({ user_id: userId });
-            peer.hello();
-            void refresh(); // authoritative snapshot after (re)joining
+            mesh.hello();
+            void refresh();
           } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") setRt("error");
           else if (status === "CLOSED") setRt("connecting");
         });
     })();
-    const onVisible = () => { if (document.visibilityState === "visible") peer.hello(); };
+    const onVisible = () => { if (document.visibilityState === "visible") mesh.hello(); };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
       document.removeEventListener("visibilitychange", onVisible);
-      peer.close();
-      peerRef.current = null;
+      mesh.close();
+      meshRef.current = null;
       if (channelRef.current) void sb.removeChannel(channelRef.current);
       channelRef.current = null;
-      setRemoteStream(null);
+      setStreams({});
+      setLinks({});
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mySeat, roomId, userId]);
+  }, [hasSeat, roomId, userId]);
 
-  // Re-announce when the partner (re)appears.
-  useEffect(() => { if (partnerOnline) peerRef.current?.hello(); }, [partnerOnline, partner?.user_id]);
+  // Keep the mesh's membership in sync with the database; say hello when someone new appears.
+  const memberKey = members.map((m) => `${m.user_id}:${m.position}`).join(",");
+  useEffect(() => {
+    meshRef.current?.setMembers(members);
+    meshRef.current?.hello();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [memberKey]);
+  const onlineKey = [...online].sort().join(",");
+  useEffect(() => { if (online.size) meshRef.current?.hello(); }, [onlineKey, online.size]);
 
   // ---------------------------------------------------------------- clock offset
   const offsetRef = useRef(0);
@@ -151,45 +172,44 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
     });
   }, []);
 
-  // ---------------------------------------------------------------- adult consent
+  // ---------------------------------------------------------------- adult consent (always exactly two people)
   const consents = useMemo(() => snap?.consents ?? [], [snap?.consents]);
   const consentCount = useCallback((purpose: string, scope: string) => new Set(consents.filter((c) => c.purpose === purpose && c.scope === scope).map((c) => c.user_id)).size, [consents]);
   const hasMine = useCallback((purpose: string, scope: string) => consents.some((c) => c.purpose === purpose && c.scope === scope && c.user_id === userId), [consents, userId]);
+  const everyone = Math.max(2, members.length);
   const [stoppedSharing, setStoppedSharing] = useState(false);
-  const liveBoth = !isAdult || consentCount("live_media", "") >= 2;
-  const publishAllowed = !isAdult || (liveBoth && !stoppedSharing);
+  const liveAll = !isAdult || consentCount("live_media", "") >= everyone;
+  const publishAllowed = !isAdult || (liveAll && !stoppedSharing);
+  const openCount = others.filter((o) => links[o.user_id]?.channelOpen).length;
 
-  useEffect(() => { peerRef.current?.setLocalTracks(camera.video, camera.audio); }, [camera.video, camera.audio, conn.channelOpen]);
-  useEffect(() => { peerRef.current?.setPublishAllowed(publishAllowed); }, [publishAllowed, conn.channelOpen]);
+  useEffect(() => { meshRef.current?.setLocalTracks(camera.video, camera.audio); }, [camera.video, camera.audio, openCount]);
+  useEffect(() => { meshRef.current?.setPublishAllowed(publishAllowed); }, [publishAllowed, openCount]);
   useEffect(() => {
-    peerRef.current?.sendJson({ t: "cam", on: camera.status === "on" && publishAllowed, facing: camera.facing });
-  }, [camera.status, camera.facing, publishAllowed, conn.channelOpen]);
+    meshRef.current?.sendJson({ t: "cam", on: camera.status === "on" && publishAllowed, facing: camera.facing });
+  }, [camera.status, camera.facing, publishAllowed, openCount]);
 
-  // Disconnect in an adult session: suspend and require reconfirmation.
   const wasOpen = useRef(false);
   useEffect(() => {
-    if (conn.channelOpen) { wasOpen.current = true; return; }
+    if (openCount > 0) { wasOpen.current = true; return; }
     if (wasOpen.current && isAdult) { void rpc("withdraw_all_consent", { p_room: roomId }).then(() => { poke(); void refresh(); }); }
-  }, [conn.channelOpen, isAdult, roomId, poke, refresh]);
+  }, [openCount, isAdult, roomId, poke, refresh]);
 
   // ---------------------------------------------------------------- filters & effects
-  const [myLive, setMyLive] = useState<{ id: string; strength: number } | null>(null);
-  const [sharedLive, setSharedLive] = useState<{ id: string; strength: number } | null>(null);
-  const [partnerLive, setPartnerLive] = useState<{ id: string; strength: number } | null>(null);
+  const [myLive, setMyLive] = useState<Live | null>(null);
+  const [sharedLive, setSharedLive] = useState<Live | null>(null);
+  const [othersLive, setOthersLive] = useState<Record<string, Live>>({});
   const match = room?.match_filters ?? true;
-  const effFilter = (seat: Seat | null) => {
-    if (!room || !seat) return { id: "original", strength: 100 };
+  const effFilter = (m: Member | null): Live => {
+    if (!room || !m) return { id: "original", strength: 100 };
     if (match) return sharedLive ?? { id: room.shared_filter_id, strength: room.shared_strength };
-    const m = snap?.members.find((x) => x.seat === seat);
-    if (seat === mySeat) return myLive ?? { id: m?.filter_id ?? "original", strength: m?.strength ?? 100 };
-    return partnerLive ?? { id: m?.filter_id ?? "original", strength: m?.strength ?? 100 };
+    if (m.user_id === userId) return myLive ?? { id: m.filter_id, strength: m.strength };
+    return othersLive[m.user_id] ?? { id: m.filter_id, strength: m.strength };
   };
-  const mine = effFilter(mySeat);
-  const theirs = effFilter(partnerSeat);
+  const mine = effFilter(me);
 
   const setFilter = (id: string, strength: number, commit: boolean) => {
     if (match) setSharedLive({ id, strength }); else setMyLive({ id, strength });
-    peerRef.current?.sendJson({ t: "filter-live", match, id, strength });
+    meshRef.current?.sendJson({ t: "filter-live", match, id, strength });
     if (!commit) return;
     const p = match ? rpc("update_room_settings", { p_room: roomId, p_patch: { shared_filter_id: id, shared_strength: strength } }) : rpc("set_my_filter", { p_room: roomId, p_filter: id, p_strength: strength });
     void p.then(({ error }) => { if (error) setError(friendlyError(error)); else { poke(); void refresh(); } });
@@ -198,16 +218,14 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
     void rpc("update_room_settings", { p_room: roomId, p_patch: { match_filters: v, shared_filter_id: mine.id, shared_strength: mine.strength } })
       .then(({ error }) => { if (error) setError(friendlyError(error)); else { setSharedLive(null); poke(); void refresh(); } });
   };
-  // Drop optimistic overrides once the database reflects them.
   useEffect(() => {
     if (!room) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- reconcile optimistic state with authority
     if (sharedLive && room.shared_filter_id === sharedLive.id && room.shared_strength === sharedLive.strength) setSharedLive(null);
-    const m = snap?.members.find((x) => x.user_id === userId);
-    if (myLive && m && m.filter_id === myLive.id && m.strength === myLive.strength) setMyLive(null);
-    const p = snap?.members.find((x) => x.user_id !== userId);
-    if (partnerLive && p && p.filter_id === partnerLive.id && p.strength === partnerLive.strength) setPartnerLive(null);
-  }, [room, snap?.members, sharedLive, myLive, partnerLive, userId]);
+    if (myLive && me && me.filter_id === myLive.id && me.strength === myLive.strength) setMyLive(null);
+    const stale = Object.entries(othersLive).filter(([u, v]) => { const m = members.find((x) => x.user_id === u); return !m || (m.filter_id === v.id && m.strength === v.strength); });
+    if (stale.length) setOthersLive((prev) => { const n = { ...prev }; stale.forEach(([u]) => delete n[u]); return n; });
+  }, [room, me, members, sharedLive, myLive, othersLive]);
 
   const [fxLive, setFxLive] = useState<EffectsState | null>(null);
   const roomFx = useMemo(() => normalizeEffects(room?.effects), [room?.effects]);
@@ -215,7 +233,7 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
   const fxRef = useRef(fx);
   useEffect(() => { fxRef.current = fx; }, [fx]);
   const fxSeed = useMemo(() => hashSeed(roomId), [roomId]);
-  const changeFx = (next: EffectsState) => { setFxLive(next); peerRef.current?.sendJson({ t: "fx", fx: next }); };
+  const changeFx = (next: EffectsState) => { setFxLive(next); meshRef.current?.sendJson({ t: "fx", fx: next }); };
   const commitFx = (next: EffectsState) => {
     void rpc("update_room_settings", { p_room: roomId, p_patch: { effects: next } }).then(({ error }) => { if (error) setError(friendlyError(error)); else { poke(); void refresh(); } });
   };
@@ -256,20 +274,25 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
 
   // ---------------------------------------------------------------- capture
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
-  const setLocalVideo = useCallback((v: HTMLVideoElement | null) => { localVideoRef.current = v; }, []);
   const [localVideoEl, setLocalVideoEl] = useState<HTMLVideoElement | null>(null);
-  const onLocalVideo = useCallback((v: HTMLVideoElement | null) => { setLocalVideo(v); setLocalVideoEl(v); }, [setLocalVideo]);
+  const onLocalVideo = useCallback((v: HTMLVideoElement | null) => { localVideoRef.current = v; setLocalVideoEl(v); }, []);
 
+  const membersRef = useRef(members);
+  useEffect(() => { membersRef.current = members; }, [members]);
   const roundsRef = useRef(new Map<string, Round>());
   const handledRounds = useRef(new Set<string>());
-  const halves = useRef(new Map<string, { host?: CanvasImageSource; guest?: CanvasImageSource; mineAcked?: boolean }>());
-  const pendingPairs = useRef(new Map<string, HTMLCanvasElement>());
+  const tiles = useRef(new Map<string, Map<number, CanvasImageSource>>());
+  const mineSent = useRef(new Set<string>());
+  const roundOk = useRef(new Map<string, Set<string>>()); // host: who built the group shot
+  const pendingShots = useRef(new Map<string, HTMLCanvasElement>());
+  const building = useRef(new Set<string>());
   const finishedRef = useRef(new Set<string>());
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const captureCancelled = useRef(false);
   const facingRef = useRef(camera.facing);
   useEffect(() => { facingRef.current = camera.facing; }, [camera.facing]);
   const [shots, setShots] = useState<(HTMLCanvasElement | null)[]>([]);
+  const [shotPeople, setShotPeople] = useState(2);
   const [retakeTarget, setRetakeTarget] = useState<number | null>(null);
   const [countdownEnd, setCountdownEnd] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -277,6 +300,7 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
   const [promptIdx, setPromptIdx] = useState(0);
   const [guide, setGuide] = useState(true);
   const targetShots = room?.target_shots ?? 3;
+  const prompts = isGroup || members.length > 2 ? PROMPTS_GROUP : PROMPTS_PAIR;
 
   useEffect(() => {
     if (countdownEnd === null) return;
@@ -284,34 +308,49 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
     return () => clearInterval(id);
   }, [countdownEnd]);
 
+  const roundPositions = (r: Round) => (Array.isArray(r.frozen.positions) && r.frozen.positions.length ? r.frozen.positions : membersRef.current.map((m) => m.position)).slice().sort((a, b) => a - b);
+  const roundUsers = (r: Round) => roundPositions(r).map((p) => membersRef.current.find((m) => m.position === p)?.user_id).filter(Boolean) as string[];
+
   const maybeFinish = useCallback((roundId: string) => {
-    const h = halves.current.get(roundId);
-    if (!isHost || !h?.mineAcked || !pendingPairs.current.has(roundId) || finishedRef.current.has(roundId)) return;
+    const r = roundsRef.current.get(roundId);
+    if (!isHost || !r || !pendingShots.current.has(roundId) || !mineSent.current.has(roundId) || finishedRef.current.has(roundId)) return;
+    const ok = roundOk.current.get(roundId) ?? new Set();
+    const needed = roundUsers(r).filter((u) => u !== userId);
+    if (!needed.every((u) => ok.has(u))) return;
     finishedRef.current.add(roundId);
     void rpc("finish_capture", { p_round: roundId, p_status: "completed" }).then(() => { poke(); void refresh(); });
-  }, [isHost, poke, refresh]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isHost, poke, refresh, userId]);
 
-  const tryPair = useCallback(async (roundId: string) => {
-    const h = halves.current.get(roundId);
+  const tryBuild = useCallback(async (roundId: string) => {
     const r = roundsRef.current.get(roundId);
-    if (!h?.host || !h.guest || !r || pendingPairs.current.has(roundId)) return;
-    // Both halves belong to the SAME round id, so attempts can never be mixed.
-    const pair = await buildPair(h.host, h.guest, normalizeEffects(r.frozen.effects), Number(r.frozen.seed) || 1, Date.parse(r.scheduled_at));
-    pendingPairs.current.set(roundId, pair);
-    maybeFinish(roundId);
+    const t = tiles.current.get(roundId);
+    if (!r || !t || pendingShots.current.has(roundId) || building.current.has(roundId)) return;
+    const positions = roundPositions(r);
+    if (!positions.every((p) => t.has(p))) return;
+    building.current.add(roundId);
+    // Every tile belongs to the SAME round id, so attempts can never be mixed.
+    const group = await buildGroup(positions.map((p) => t.get(p)!), normalizeEffects(r.frozen.effects), Number(r.frozen.seed) || 1, Date.parse(r.scheduled_at));
+    pendingShots.current.set(roundId, group);
+    building.current.delete(roundId);
+    if (isHost) maybeFinish(roundId);
+    else {
+      const host = membersRef.current.find((m) => m.seat === "host");
+      if (host) meshRef.current?.sendJsonTo(host.user_id, { t: "round-ok", round: roundId });
+    }
     void refresh();
-  }, [maybeFinish, refresh]);
+  }, [isHost, maybeFinish, refresh]);
 
-  const storeHalf = useCallback((roundId: string, seat: Seat, img: CanvasImageSource) => {
-    const h = halves.current.get(roundId) ?? {};
-    h[seat] = img;
-    halves.current.set(roundId, h);
-    void tryPair(roundId);
-  }, [tryPair]);
+  const storeTile = useCallback((roundId: string, pos: number, img: CanvasImageSource) => {
+    const t = tiles.current.get(roundId) ?? new Map<number, CanvasImageSource>();
+    t.set(pos, img);
+    tiles.current.set(roundId, t);
+    void tryBuild(roundId);
+  }, [tryBuild]);
 
   const doCapture = useCallback(async (r: Round) => {
     setCountdownEnd(null);
-    if (!mySeat) return;
+    if (myPos === null) return;
     setFlash(true);
     setTimeout(() => setFlash(false), 250);
     const v = localVideoRef.current;
@@ -320,24 +359,24 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
       return;
     }
     const fr = r.frozen;
-    const f = fr.match_filters ? { filter_id: fr.shared_filter_id, strength: fr.shared_strength } : fr.members?.[mySeat] ?? { filter_id: "original", strength: 100 };
-    const half = captureHalf(v, facingRef.current === "user", f.filter_id, f.strength, (Number(fr.seed) || 1) + (mySeat === "host" ? 0 : 7919));
-    storeHalf(r.id, mySeat, half);
+    const f = fr.match_filters ? { filter_id: fr.shared_filter_id, strength: fr.shared_strength } : fr.members?.[String(myPos)] ?? { filter_id: "original", strength: 100 };
+    const tile = captureTile(v, facingRef.current === "user", f.filter_id, f.strength, (Number(fr.seed) || 1) + myPos * 7919);
     try {
-      const blob = await canvasToBlob(half, "image/jpeg", 0.92);
+      const blob = await canvasToBlob(tile, "image/jpeg", 0.92);
       const bytes = new Uint8Array(await blob.arrayBuffer());
-      await peerRef.current?.sender.send(`frame:${r.id}:${mySeat}`, bytes, "image/jpeg", { roundId: r.id, seat: mySeat });
-      const h = halves.current.get(r.id) ?? {};
-      h.mineAcked = true;
-      halves.current.set(r.id, h);
-      maybeFinish(r.id);
+      // Use the same decoded JPEG everyone else receives, so every device builds the same picture.
+      storeTile(r.id, myPos, await createImageBitmap(blob).catch(() => tile));
+      const targets = roundUsers(r).filter((u) => u !== userId);
+      const results = await Promise.allSettled(targets.map((u) => meshRef.current!.sendFileTo(u, `frame:${r.id}:${myPos}`, bytes, "image/jpeg", { roundId: r.id, pos: myPos })));
+      if (results.every((x) => x.status === "fulfilled")) { mineSent.current.add(r.id); maybeFinish(r.id); }
     } catch {
       // The deadline marks the round failed; the previous version of this shot is kept.
     }
-  }, [mySeat, storeHalf, maybeFinish, poke, refresh]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [myPos, storeTile, maybeFinish, poke, refresh, userId]);
 
   useEffect(() => {
-    if (!snap || !mySeat) return;
+    if (!snap || myPos === null) return;
     for (const r of snap.rounds) {
       roundsRef.current.set(r.id, r);
       if (r.status === "scheduled" && !handledRounds.current.has(r.id)) {
@@ -346,27 +385,28 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
         handledRounds.current.add(r.id);
         captureCancelled.current = false;
         setCountdownEnd(fireAt);
-        setPromptIdx((i) => (i + 1) % PROMPTS.length);
+        setPromptIdx((i) => (i + 1) % prompts.length);
         timers.current.push(setTimeout(() => void doCapture(r), Math.max(0, fireAt - Date.now())));
         timers.current.push(setTimeout(() => {
-          if (!pendingPairs.current.has(r.id) || !halves.current.get(r.id)?.mineAcked) {
+          if (!pendingShots.current.has(r.id) || !mineSent.current.has(r.id)) {
             void rpc("finish_capture", { p_round: r.id, p_status: "failed" }).then(() => { poke(); void refresh(); });
           }
-        }, Math.max(0, fireAt - Date.now()) + (isHost ? 15000 : 25000)));
+        }, Math.max(0, fireAt - Date.now()) + (isHost ? 20000 : 30000)));
       }
-      // Commit a pair only once the database says the round completed on both sides.
-      if (r.status === "completed" && pendingPairs.current.has(r.id)) {
-        const pair = pendingPairs.current.get(r.id)!;
-        pendingPairs.current.delete(r.id);
-        setShots((prev) => { const n = [...prev]; n[r.shot_index] = pair; return n; });
+      // Commit a shot only once the database says everyone has it.
+      if (r.status === "completed" && pendingShots.current.has(r.id)) {
+        const shot = pendingShots.current.get(r.id)!;
+        pendingShots.current.delete(r.id);
+        setShotPeople(roundPositions(r).length);
+        setShots((prev) => { const n = [...prev]; n[r.shot_index] = shot; return n; });
         setRetakeTarget((t) => (t === r.shot_index ? null : t));
       }
       if (r.status !== "scheduled" && r.status !== "completed") {
-        pendingPairs.current.delete(r.id);
+        pendingShots.current.delete(r.id);
         if (handledRounds.current.has(r.id)) setCountdownEnd(null);
       }
     }
-  }, [snap, mySeat, doCapture, isHost, poke, refresh]);
+  }, [snap, myPos, doCapture, isHost, poke, refresh, prompts.length]);
 
   useEffect(() => () => { timers.current.forEach(clearTimeout); }, []);
 
@@ -390,168 +430,182 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
   useEffect(() => {
     if (allDone && !editorRef.current) setEditor(defaultEditor(targetShots, dateLabel));
   }, [allDone, targetShots, dateLabel]);
+  const pushEditor = (st: EditorState) => { editorRef.current = st; setUndoDepth(history.current.length); setEditor(st); meshRef.current?.sendJson({ t: "editor", state: st }); };
   const changeEditor = (next: EditorState) => {
     const cur = editorRef.current;
     if (cur) history.current.push(cur);
     if (history.current.length > 50) history.current.shift();
-    const st = { ...next, rev: (cur?.rev ?? 0) + 1, author: mySeat ?? "host" };
-    editorRef.current = st;
-    setUndoDepth(history.current.length);
-    setEditor(st);
-    peerRef.current?.sendJson({ t: "editor", state: st });
+    pushEditor({ ...next, rev: (cur?.rev ?? 0) + 1, author: myPos ?? 0 });
   };
   const undo = () => {
     const prev = history.current.pop();
     if (!prev) return;
-    const st = { ...prev, rev: (editorRef.current?.rev ?? 0) + 1, author: mySeat ?? "host" };
-    editorRef.current = st;
-    setUndoDepth(history.current.length);
-    setEditor(st);
-    peerRef.current?.sendJson({ t: "editor", state: st });
+    pushEditor({ ...prev, rev: (editorRef.current?.rev ?? 0) + 1, author: myPos ?? 0 });
   };
-  const [frontCanvas, setFrontCanvas] = useState<HTMLCanvasElement | null>(null);
+  // A changed group size makes earlier shots incompatible: start the strip over.
+  const lastCount = useRef(members.length);
+  useEffect(() => {
+    if (members.length && lastCount.current && members.length !== lastCount.current && shots.some(Boolean)) {
+      setShots([]); setEditor(null); editorRef.current = null; setRetakeTarget(null);
+    }
+    lastCount.current = members.length;
+  }, [members.length, shots]);
 
-  // ---------------------------------------------------------------- notes & reveal
+  const [frontCanvas, setFrontCanvas] = useState<HTMLCanvasElement | null>(null);
+  const aspect = shotAspect(shotPeople);
+
+  // ---------------------------------------------------------------- notes & reveal (everyone)
   const [draft, setDraft] = useState("");
   const [myNote, setMyNote] = useState<NoteStatus>("none");
-  const [partnerNote, setPartnerNote] = useState<NoteStatus>("none");
+  const [noteStatus, setNoteStatus] = useState<Record<string, NoteStatus>>({});
   const [myAgree, setMyAgree] = useState(false);
-  const [partnerAgree, setPartnerAgree] = useState(false);
-  const [partnerText, setPartnerText] = useState<string | null | undefined>(undefined);
-  const [myNoteAcked, setMyNoteAcked] = useState(false);
+  const [agrees, setAgrees] = useState<Set<string>>(new Set());
+  const [notesIn, setNotesIn] = useState<Record<string, string | null>>({});
+  const [acks, setAcks] = useState<Set<string>>(new Set());
   const [showBack, setShowBack] = useState(true);
-  const revealed = partnerText !== undefined && myNoteAcked;
   const sealedText = useRef<string | null>(null);
   const [sealedNote, setSealedNote] = useState<string | null>(null);
   const seal = (t: string | null) => { sealedText.current = t; setSealedNote(t); };
-  const noteSent = useRef(false);
+  const noteSentTo = useRef(new Set<string>());
+  const otherIds = useMemo(() => others.map((o) => o.user_id), [others]);
+  const everyoneAgreed = myAgree && others.length > 0 && otherIds.every((u) => agrees.has(u));
+  const revealed = others.length > 0 && otherIds.every((u) => u in notesIn) && otherIds.every((u) => acks.has(u));
 
-  const sendStatus = (s: NoteStatus) => { setMyNote(s); peerRef.current?.sendJson({ t: "note-status", status: s }); };
+  const sendStatus = (s: NoteStatus) => { setMyNote(s); meshRef.current?.sendJson({ t: "note-status", status: s }); };
   useEffect(() => {
-    if (myNote === "sealed" || myNote === "skipped") return;
+    if (done(myNote)) return;
     const s: NoteStatus = draft.trim() ? "writing" : "none";
     // eslint-disable-next-line react-hooks/set-state-in-effect -- broadcast only status, never the draft
     if (s !== myNote) sendStatus(s);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft]);
 
-  const trySendNote = useCallback(() => {
-    if (!myAgree || !partnerAgree || noteSent.current) return;
-    if (peerRef.current?.sendJson({ t: "note", text: sealedText.current })) noteSent.current = true;
-  }, [myAgree, partnerAgree]);
-  useEffect(() => { trySendNote(); }, [trySendNote, conn.channelOpen]);
+  const trySendNotes = useCallback(() => {
+    if (!everyoneAgreed) return;
+    for (const u of otherIds) {
+      if (noteSentTo.current.has(u)) continue;
+      if (meshRef.current?.sendJsonTo(u, { t: "note", text: sealedText.current })) noteSentTo.current.add(u);
+    }
+  }, [everyoneAgreed, otherIds]);
+  useEffect(() => { trySendNotes(); }, [trySendNotes, openCount]);
+
+  const backNotes = useCallback((withText: boolean) => members.map((m) => ({
+    name: m.user_id === userId ? (snap?.names[userId] || "Me") : nameOf(m),
+    note: withText ? (m.user_id === userId ? sealedNote : notesIn[m.user_id] ?? null) : "Sealed ♡",
+  })), [members, userId, snap?.names, nameOf, notesIn, sealedNote]);
 
   const backCanvas = useMemo(() => {
-    if (!frontCanvas || !mySeat) return null;
-    const hostId = snap?.members.find((m) => m.seat === "host")?.user_id;
-    const guestId = snap?.members.find((m) => m.seat === "guest")?.user_id;
-    const hostName = (hostId && snap?.names[hostId]) || "Host";
-    const guestName = (guestId && snap?.names[guestId]) || "Guest";
-    const mineText = sealedNote;
-    const other = revealed ? partnerText ?? null : null;
-    return renderBack(frontCanvas.width, frontCanvas.height, {
-      hostName, guestName, dateLabel: editor?.date || dateLabel,
-      hostNote: revealed ? (mySeat === "host" ? mineText : other) : "Sealed ♡",
-      guestNote: revealed ? (mySeat === "guest" ? mineText : other) : "Sealed ♡",
-    });
-  }, [frontCanvas, mySeat, snap?.members, snap?.names, revealed, partnerText, editor?.date, dateLabel, sealedNote]);
+    if (!frontCanvas) return null;
+    return renderBack(frontCanvas.width, frontCanvas.height, { dateLabel: editor?.date || dateLabel, notes: backNotes(revealed) });
+  }, [frontCanvas, revealed, editor?.date, dateLabel, backNotes]);
 
-  // ---------------------------------------------------------------- final copies
+  // ---------------------------------------------------------------- final copies (host renders once, sends to everyone)
   const [final, setFinal] = useState<FinalState | null>(null);
   const [finalBusy, setFinalBusy] = useState(false);
   const exportScope = String(editor?.rev ?? 0);
-  const exportApproved = !isAdult || consentCount("export", exportScope) >= 2;
+  const exportApproved = !isAdult || consentCount("export", exportScope) >= everyone;
 
   const renderAndSend = useCallback(async (rev: number) => {
     const ed = editorRef.current;
-    if (!ed || ed.rev !== rev || !room || !peerRef.current) return;
-    if (isAdult && consentCount("export", String(rev)) < 2) return;
+    if (!ed || ed.rev !== rev || !room || !meshRef.current) return;
+    if (isAdult && consentCount("export", String(rev)) < everyone) return;
     setFinalBusy(true);
     try {
       await ensureFonts();
-      const front = renderFront(room.layout as Layout, ed, shots);
+      const front = renderFront(room.layout as Layout, ed, shots, aspect);
       const strip = new Uint8Array(await (await canvasToBlob(front)).arrayBuffer());
       let postcard: Uint8Array | undefined;
-      if (revealed && backCanvas) {
-        const back = renderBack(front.width, front.height, {
-          hostName: (snap?.names[snap.members.find((m) => m.seat === "host")?.user_id ?? ""]) || "Host",
-          guestName: (snap?.names[snap.members.find((m) => m.seat === "guest")?.user_id ?? ""]) || "Guest",
-          dateLabel: ed.date || dateLabel,
-          hostNote: mySeat === "host" ? sealedText.current : partnerText ?? null,
-          guestNote: mySeat === "guest" ? sealedText.current : partnerText ?? null,
-        });
+      if (revealed) {
+        const back = renderBack(front.width, front.height, { dateLabel: ed.date || dateLabel, notes: backNotes(true) });
         postcard = new Uint8Array(await (await canvasToBlob(renderPostcardSpread(front, back))).arrayBuffer());
       }
-      setFinal({ rev, withPostcard: Boolean(postcard), strip, postcard, partnerHas: false });
-      await peerRef.current.sender.send(`final:${rev}:strip`, strip, "image/png", { rev, postcard: Boolean(postcard) });
-      if (postcard) await peerRef.current.sender.send(`final:${rev}:postcard`, postcard, "image/png", { rev });
-      setFinal((f) => (f && f.rev === rev ? { ...f, partnerHas: true } : f));
+      const targets = others.map((o) => o.user_id);
+      setFinal({ rev, withPostcard: Boolean(postcard), strip, postcard, delivered: 0, total: targets.length });
+      const results = await Promise.allSettled(targets.map(async (u) => {
+        await meshRef.current!.sendFileTo(u, `final:${rev}:strip`, strip, "image/png", { rev, postcard: Boolean(postcard) });
+        if (postcard) await meshRef.current!.sendFileTo(u, `final:${rev}:postcard`, postcard, "image/png", { rev });
+      }));
+      const ok = results.filter((r) => r.status === "fulfilled").length;
+      setFinal((f) => (f && f.rev === rev ? { ...f, delivered: ok, error: ok < targets.length ? `${targets.length - ok} of ${targets.length} copies didn’t arrive. Your copy is ready — tap Send again to retry.` : undefined } : f));
     } catch {
-      setFinal((f) => (f ? { ...f, error: "Your partner’s copy didn’t arrive. Your copy is ready — tap Send again to retry." } : f));
+      setFinal((f) => (f ? { ...f, error: "Something went wrong making the copies. Tap Send again to retry." } : f));
     } finally {
       setFinalBusy(false);
     }
-  }, [room, isAdult, consentCount, shots, revealed, backCanvas, snap, mySeat, partnerText, dateLabel]);
+  }, [room, isAdult, consentCount, everyone, shots, aspect, revealed, dateLabel, backNotes, others]);
 
   const requestFinal = () => {
     if (!editor) return;
     if (isHost) void renderAndSend(editor.rev);
-    else { setFinalBusy(true); peerRef.current?.sendJson({ t: "final-request", rev: editor.rev }); setTimeout(() => setFinalBusy(false), 15000); }
+    else {
+      const host = members.find((m) => m.seat === "host");
+      setFinalBusy(true);
+      if (host) meshRef.current?.sendJsonTo(host.user_id, { t: "final-request", rev: editor.rev });
+      setTimeout(() => setFinalBusy(false), 20000);
+    }
   };
 
   // ---------------------------------------------------------------- peer messages
   useEffect(() => {
-  handlers.current.onChannelOpen = () => {
-    const p = peerRef.current;
-    if (!p) return;
-    p.sendJson({ t: "cam", on: camera.status === "on" && publishAllowed, facing: camera.facing });
-    p.sendJson({ t: "note-status", status: myNote });
-    if (myAgree) p.sendJson({ t: "reveal-agree", agree: true });
-    if (editorRef.current) p.sendJson({ t: "editor", state: editorRef.current });
-    if (fxLive) p.sendJson({ t: "fx", fx: fxLive });
-  };
-  handlers.current.onMessage = (m) => {
-    switch (m.t) {
-      case "cam": setPartnerCam({ on: Boolean(m.on), facing: String(m.facing ?? "user") }); break;
-      case "filter-live": {
-        const v = { id: getFilter(String(m.id)).id, strength: Math.max(0, Math.min(100, Number(m.strength) || 0)) };
-        if (m.match) setSharedLive(v); else setPartnerLive(v);
-        break;
+    handlers.current.onChannelOpen = (u) => {
+      const m = meshRef.current;
+      if (!m) return;
+      m.sendJsonTo(u, { t: "cam", on: camera.status === "on" && publishAllowed, facing: camera.facing });
+      m.sendJsonTo(u, { t: "note-status", status: myNote });
+      if (myAgree) m.sendJsonTo(u, { t: "reveal-agree", agree: true });
+      if (editorRef.current) m.sendJsonTo(u, { t: "editor", state: editorRef.current });
+      if (fxLive) m.sendJsonTo(u, { t: "fx", fx: fxLive });
+    };
+    handlers.current.onMessage = (u, m) => {
+      switch (m.t) {
+        case "cam": setCams((p) => ({ ...p, [u]: { on: Boolean(m.on), facing: String(m.facing ?? "user") } })); break;
+        case "filter-live": {
+          const v = { id: getFilter(String(m.id)).id, strength: Math.max(0, Math.min(100, Number(m.strength) || 0)) };
+          if (m.match) setSharedLive(v); else setOthersLive((p) => ({ ...p, [u]: v }));
+          break;
+        }
+        case "fx": setFxLive(normalizeEffects(m.fx)); break;
+        case "editor": {
+          const st = sanitizeEditor(m.state);
+          const cur = editorRef.current;
+          if (!st) break;
+          if (!cur || st.rev > cur.rev || (st.rev === cur.rev && st.author < cur.author)) { editorRef.current = st; setEditor(st); }
+          break;
+        }
+        case "note-status": setNoteStatus((p) => ({ ...p, [u]: (NOTE_STATUSES as readonly string[]).includes(String(m.status)) ? (m.status as NoteStatus) : "none" })); break;
+        case "reveal-agree": setAgrees((p) => { const n = new Set(p); if (m.agree) n.add(u); else n.delete(u); return n; }); break;
+        case "note": {
+          const text = typeof m.text === "string" ? clampGraphemes(m.text, NOTE_LIMIT) : null;
+          setNotesIn((p) => ({ ...p, [u]: text }));
+          meshRef.current?.sendJsonTo(u, { t: "note-ack" });
+          break;
+        }
+        case "note-ack": setAcks((p) => new Set(p).add(u)); break;
+        case "round-ok": {
+          if (!isHost || typeof m.round !== "string") break;
+          const s = roundOk.current.get(m.round) ?? new Set<string>();
+          s.add(u);
+          roundOk.current.set(m.round, s);
+          maybeFinish(m.round);
+          break;
+        }
+        case "final-request": if (isHost && typeof m.rev === "number") void renderAndSend(m.rev); break;
       }
-      case "fx": setFxLive(normalizeEffects(m.fx)); break;
-      case "editor": {
-        const st = m.state as EditorState;
-        const cur = editorRef.current;
-        if (!st || typeof st.rev !== "number" || !Array.isArray(st.order)) break;
-        if (!cur || st.rev > cur.rev || (st.rev === cur.rev && st.author === "host" && cur.author !== "host")) { editorRef.current = st; setEditor(st); }
-        break;
+    };
+    handlers.current.onFile = (u, r) => {
+      const parts = r.key.split(":");
+      const sender = members.find((x) => x.user_id === u);
+      if (parts[0] === "frame" && parts.length === 3 && sender && Number(parts[2]) === sender.position) {
+        void createImageBitmap(new Blob([r.bytes as BlobPart], { type: r.mime })).then((bmp) => storeTile(parts[1], sender.position, bmp)).catch(() => undefined);
+      } else if (parts[0] === "final" && !isHost && sender?.seat === "host") {
+        const rev = Number(parts[1]);
+        setFinalBusy(false);
+        setFinal((f) => {
+          const base: FinalState = f && f.rev === rev ? f : { rev, withPostcard: Boolean(r.meta.postcard), delivered: 1, total: 1 };
+          return parts[2] === "strip" ? { ...base, strip: r.bytes, withPostcard: Boolean(r.meta.postcard) || base.withPostcard } : { ...base, postcard: r.bytes };
+        });
       }
-      case "note-status": setPartnerNote((["writing", "sealed", "skipped", "none"].includes(String(m.status)) ? m.status : "none") as NoteStatus); break;
-      case "reveal-agree": setPartnerAgree(Boolean(m.agree)); break;
-      case "note": {
-        const text = typeof m.text === "string" ? clampGraphemes(m.text, NOTE_LIMIT) : null;
-        setPartnerText(text);
-        peerRef.current?.sendJson({ t: "note-ack" });
-        break;
-      }
-      case "note-ack": setMyNoteAcked(true); break;
-      case "final-request": if (isHost && typeof m.rev === "number") void renderAndSend(m.rev); break;
-    }
-  };
-  handlers.current.onFile = (r) => {
-    const parts = r.key.split(":");
-    if (parts[0] === "frame" && parts.length === 3 && (parts[2] === "host" || parts[2] === "guest") && parts[2] !== mySeat) {
-      void createImageBitmap(new Blob([r.bytes as BlobPart], { type: r.mime })).then((bmp) => storeHalf(parts[1], parts[2] as Seat, bmp)).catch(() => undefined);
-    } else if (parts[0] === "final" && !isHost) {
-      const rev = Number(parts[1]);
-      setFinalBusy(false);
-      setFinal((f) => {
-        const base: FinalState = f && f.rev === rev ? f : { rev, withPostcard: Boolean(r.meta.postcard), partnerHas: true };
-        return parts[2] === "strip" ? { ...base, strip: r.bytes, withPostcard: Boolean(r.meta.postcard) || base.withPostcard, partnerHas: true } : { ...base, postcard: r.bytes, partnerHas: true };
-      });
-    }
-  };
-
+    };
   });
 
   // ---------------------------------------------------------------- actions
@@ -564,29 +618,28 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
     return !error;
   };
   const stopSharing = () => {
-    // Local first: works even if the network or database is down.
     setStoppedSharing(true);
     captureCancelled.current = true;
     timers.current.forEach(clearTimeout);
     timers.current = [];
     setCountdownEnd(null);
     camera.stop();
-    peerRef.current?.setPublishAllowed(false);
+    meshRef.current?.setPublishAllowed(false);
     void rpc("withdraw_all_consent", { p_room: roomId }).then(() => { poke(); void refresh(); });
   };
+  const [saved, setSaved] = useState(false);
   const saveToStrips = async () => {
     if (!final?.strip || isAdult || !room) return;
-    // eslint-disable-next-line react-hooks/purity -- runs in a click handler, not during render
     await stripsDb.save({ id: crypto.randomUUID(), title: room.title, createdAt: Date.now(), strip: new Blob([final.strip as BlobPart], { type: "image/png" }), postcard: final.postcard ? new Blob([final.postcard as BlobPart], { type: "image/png" }) : null });
     setSaved(true);
   };
-  const [saved, setSaved] = useState(false);
+  const [blockTarget, setBlockTarget] = useState<string>("");
   const [blockReason, setBlockReason] = useState("");
 
   // ---------------------------------------------------------------- render guards
   if (state.status === "loading") return <Centered><p role="status">Opening your booth…</p></Centered>;
   if (state.status === "missing") {
-    return <Centered><h1 className="text-3xl">This booth isn’t available</h1><p className="mt-2 text-ink-soft">It may have ended, or you’re not one of its two members.</p><Link className="btn btn-primary mt-6" href="/dashboard">Go to my dashboard</Link></Centered>;
+    return <Centered><h1 className="text-3xl">This booth isn’t available</h1><p className="mt-2 text-ink-soft">It may have ended, or you’re not one of its members.</p><Link className="btn btn-primary mt-6" href="/dashboard">Go to my dashboard</Link></Centered>;
   }
   if (state.status === "error" || !snap || !room) return <Centered><h1 className="text-3xl">We couldn’t load this booth</h1><button className="btn btn-primary mt-6" onClick={() => void refresh()}>Try again</button></Centered>;
   if (!me) return <Centered><h1 className="text-3xl">You’re no longer in this booth</h1><Link className="btn btn-primary mt-6" href="/dashboard">Go to my dashboard</Link></Centered>;
@@ -597,26 +650,48 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
   }
 
   const myCamOn = camera.status === "on";
-  const remoteUsable = partnerCam.on && ["connected", "completed"].includes(conn.ice) && Boolean(remoteStream?.getVideoTracks().length);
-  const bothCams = myCamOn && remoteUsable && publishAllowed;
-  const bothReady = Boolean(me.ready && partner?.ready);
-  const captureConsentOk = !isAdult || (nextShot !== null && consentCount("capture", String(nextShot)) >= 2);
-  const canStart = isHost && bothCams && bothReady && conn.channelOpen && !activeRound && nextShot !== null && captureConsentOk;
+  const usable = (m: Member) => Boolean(cams[m.user_id]?.on) && ["connected", "completed"].includes(links[m.user_id]?.ice ?? "") && Boolean(streams[m.user_id]?.getVideoTracks().length);
+  const allOpen = others.length > 0 && others.every((o) => links[o.user_id]?.channelOpen);
+  const allCams = myCamOn && others.length > 0 && others.every(usable) && publishAllowed;
+  const allReady = members.length >= 2 && members.every((m) => m.ready);
+  const readyCount = members.filter((m) => m.ready).length;
+  const captureConsentOk = !isAdult || (nextShot !== null && consentCount("capture", String(nextShot)) >= everyone);
+  const canStart = isHost && allCams && allReady && allOpen && !activeRound && nextShot !== null && captureConsentOk;
   const phase: "waiting" | "connect" | "ready" | "shutter" | "edit" =
-    !partner ? "waiting" : allDone ? "edit" : !bothCams || !conn.channelOpen ? "connect" : bothReady ? "shutter" : "ready";
+    others.length === 0 ? "waiting" : allDone ? "edit" : !allCams || !allOpen ? "connect" : allReady ? "shutter" : "ready";
   const secondsLeft = countdownEnd ? Math.max(0, Math.ceil((countdownEnd - now) / 1000)) : null;
-  const seatLabel = (s: Seat) => (s === mySeat ? "You" : (partner && snap.names[partner.user_id]) || (s === "host" ? "Host" : "Guest"));
-  const partnerStatus = !partner ? "Waiting for your partner" : !partnerOnline ? "Partner offline" : conn.ice === "disconnected" || conn.ice === "checking" ? "Reconnecting…" : remoteUsable ? (partner.ready ? "Ready" : "Connected") : "Camera off";
+  const full = members.length >= maxMembers;
+  const statusOf = (m: Member) => !online.has(m.user_id) ? "Offline" : ["disconnected", "checking"].includes(links[m.user_id]?.ice ?? "") ? "Reconnecting…" : usable(m) ? (m.ready ? "Ready" : "Connected") : "Camera off";
+  const headerStatus = others.length === 0
+    ? (isGroup ? "Your booth is ready · Waiting for your group" : "Your booth is ready · Waiting for your partner")
+    : isGroup || others.length > 1
+      ? `${members.length} of ${maxMembers} here · ${readyCount} ready`
+      : statusOf(others[0]);
+  const waitingWho = isGroup ? "everyone" : "your partner";
 
-  const tileFor = (seat: Seat) => {
-    const local = seat === mySeat;
-    const f = local ? mine : theirs;
-    const m = snap.members.find((x) => x.seat === seat);
+  // Live grid: members in position order, then open seats (so the layout stays stable).
+  const slots: (Member | null)[] = Array.from({ length: maxMembers }, (_, i) => members.find((m) => m.position === i) ?? null);
+  const visible = phase === "edit" ? members : slots.filter((s, i) => s || i < Math.max(members.length + 1, 2));
+  const rows = groupRows(visible.length);
+  const rowsOfTiles: (Member | null)[][] = [];
+  { let k = 0; for (const n of rows) { rowsOfTiles.push(visible.slice(k, k + n)); k += n; } }
+  const perRow = Math.max(...rows);
+
+  const tileFor = (m: Member | null, key: string) => {
     const badge = m?.ready ? <span className="rounded-full bg-cherry px-2 py-1 text-xs font-bold text-white">✓ Ready</span> : null;
-    if (local) {
+    if (!m) {
       return (
-        <CameraTile key={seat} stream={myCamOn ? camera.stream : null} mirror={camera.facing === "user"} filterId={f.id} strength={f.strength}
-          label={`${seatLabel(seat)} · ${seat === "host" ? "left" : "right"}`} badge={badge} onVideo={onLocalVideo}
+        <CameraTile key={key} stream={null} mirror={false} filterId="original" strength={0} label="Open seat"
+          placeholder={<><span className="text-3xl" aria-hidden>💌</span><p className="text-sm">{isGroup ? "Room for one more" : "Waiting for your partner"}</p>
+            {isHost && <button className="btn btn-primary !min-h-10 text-sm" onClick={() => setInviteOpen(true)}>Invite</button>}</>} />
+      );
+    }
+    const f = effFilter(m);
+    const label = `${avatarOf(m)} ${nameOf(m)}${m.seat === "host" ? " · host" : ""}`;
+    if (m.user_id === userId) {
+      return (
+        <CameraTile key={key} stream={myCamOn ? camera.stream : null} mirror={camera.facing === "user"} filterId={f.id} strength={f.strength}
+          label={label} badge={badge} onVideo={onLocalVideo}
           placeholder={camera.status === "error" && camera.error ? (
             <>
               <p className="font-semibold">{CAMERA_ERROR_TEXT[camera.error].title}</p>
@@ -639,21 +714,21 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
           )} />
       );
     }
+    const st = statusOf(m);
     return (
-      <CameraTile key={seat} stream={remoteUsable ? remoteStream : null} muted={false} mirror={partnerCam.facing === "user"} filterId={f.id} strength={f.strength}
-        label={`${seatLabel(seat)} · ${seat === "host" ? "left" : "right"}`} badge={badge}
-        placeholder={<><span className="text-3xl" aria-hidden>{partner ? "⏳" : "💌"}</span><p className="text-sm">{!partner ? "Waiting for your partner" : partnerStatus}</p>
-          {!partner && isHost && <button className="btn btn-primary !min-h-10 text-sm" onClick={() => setInviteOpen(true)}>Invite your person</button>}
-          {partner && partnerOnline && !partnerCam.on && <p className="text-xs opacity-80">Their camera is off.</p>}
-          {partner && !partnerOnline && <p className="text-xs opacity-80">They’ll reconnect when they open the booth.</p>}</>} />
+      <CameraTile key={key} stream={usable(m) ? streams[m.user_id] ?? null : null} muted={false} mirror={cams[m.user_id]?.facing === "user"} filterId={f.id} strength={f.strength}
+        label={label} badge={badge}
+        placeholder={<><span className="text-3xl" aria-hidden>{avatarOf(m)}</span><p className="text-sm">{st}</p>
+          {st === "Camera off" && <p className="text-xs opacity-80">Their camera is off.</p>}
+          {st === "Offline" && <p className="text-xs opacity-80">They’ll reconnect when they open the booth.</p>}</>} />
     );
   };
 
   const primary = (() => {
-    if (phase === "waiting") return isHost ? <button className="btn btn-primary w-full text-lg" onClick={() => setInviteOpen(true)}>Invite your person</button> : <p className="text-center text-ink-soft">Waiting for the host…</p>;
+    if (phase === "waiting") return isHost ? <button className="btn btn-primary w-full text-lg" onClick={() => setInviteOpen(true)}>{isGroup ? "Invite your group" : "Invite your person"}</button> : <p className="text-center text-ink-soft">Waiting for the host…</p>;
     if (phase === "edit") return null;
     if (!myCamOn) return <button className="btn btn-primary w-full text-lg" onClick={() => void camera.start()} disabled={camera.status === "starting"}>{camera.status === "starting" ? "Starting camera…" : "Enable my camera"}</button>;
-    if (phase === "connect") return <p className="text-center font-semibold text-ink-soft" role="status">{isAdult && !liveBoth ? "Both of you need to agree to share cameras." : partnerStatus === "Camera off" ? "Waiting for your partner’s camera…" : "Connecting cameras…"}</p>;
+    if (phase === "connect") return <p className="text-center font-semibold text-ink-soft" role="status">{isAdult && !liveAll ? "Both of you need to agree to share cameras." : `Connecting cameras… (${others.filter(usable).length + 1} of ${members.length})`}</p>;
     if (activeRound) return <p className="text-center text-lg font-semibold" role="status">Smile! {secondsLeft ?? ""}</p>;
     if (isAdult && !captureConsentOk) {
       const mineOk = nextShot !== null && hasMine("capture", String(nextShot));
@@ -661,12 +736,15 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
         {mineOk ? "Waiting for your partner to agree to this shot (tap to withdraw)" : `I agree to take photo ${(nextShot ?? 0) + 1}`}</button>;
     }
     if (phase === "ready" || !isHost) {
+      const notReady = members.filter((m) => !m.ready && m.user_id !== userId).map((m) => nameOf(m));
       return (
         <div className="grid gap-2">
           <button className={`btn w-full text-lg ${me.ready ? "btn-secondary" : "btn-primary"}`} aria-pressed={me.ready} onClick={() => void act("set_ready", { p_room: roomId, p_ready: !me.ready })}>
             {me.ready ? "✓ I’m ready (tap to undo)" : "I’m ready"}
           </button>
-          <p className="text-center text-sm text-ink-soft" role="status">{bothReady ? (isHost ? "" : "Both ready — the host starts the countdown.") : partner?.ready ? "Your partner is ready." : "Waiting for your partner to be ready."}</p>
+          <p className="text-center text-sm text-ink-soft" role="status">
+            {allReady ? (isHost ? "" : "Everyone’s ready — the host starts the countdown.") : notReady.length ? `Waiting for ${notReady.join(", ")}.` : `Waiting for ${waitingWho}.`}
+          </p>
         </div>
       );
     }
@@ -680,6 +758,9 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
     );
   })();
 
+  const othersDone = others.every((o) => done(noteStatus[o.user_id]));
+  const noteLabel = (s: NoteStatus | undefined) => (s === "sealed" ? "Sealed" : s === "skipped" ? "Skipped" : s === "writing" ? "Writing…" : "Not started");
+
   return (
     <div className="min-h-dvh pb-32 lg:pb-8">
       <header className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-3 py-2 sm:px-6">
@@ -687,23 +768,28 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
         <div className="min-w-0 flex-1 text-center">
           <p className="truncate font-serif text-lg">{room.title}{isAdult && <span className="ml-2 rounded-full bg-burgundy px-2 py-0.5 align-middle font-sans text-xs text-cream">Private</span>}</p>
           <p className="text-xs text-ink-soft" role="status" aria-live="polite">
-            {phase === "waiting" ? "Your booth is ready · Waiting for your partner" : partnerStatus}
+            {headerStatus}
             {rt === "error" && " · Live updates paused — retrying"}
           </p>
         </div>
-        <button className="btn btn-secondary !min-h-11 !px-3 text-sm" onClick={() => setMenuOpen(true)} aria-label="Room options">⋯</button>
+        <div className="flex items-center gap-2">
+          {isHost && !full && others.length > 0 && <button className="btn btn-secondary !min-h-11 !px-3 text-sm" onClick={() => setInviteOpen(true)}>+ Invite</button>}
+          <button className="btn btn-secondary !min-h-11 !px-3 text-sm" onClick={() => setMenuOpen(true)} aria-label="Room options">⋯</button>
+        </div>
       </header>
 
       {error && <div className="mx-auto max-w-7xl px-3 sm:px-6"><Notice tone="error">{error}</Notice></div>}
 
       <main id="main" className="mx-auto grid max-w-7xl gap-5 px-3 sm:px-6 lg:grid-cols-[minmax(0,1fr)_340px]">
         <section aria-label="Cameras" className="min-w-0">
-          {/* Host always left, guest always right — on every device and in every export. */}
-          <div className="relative grid grid-cols-2 overflow-hidden rounded-2xl border-4 border-ivory shadow-xl sm:rounded-3xl">
-            {tileFor("host")}
-            {tileFor("guest")}
-            <div className="pointer-events-none absolute inset-y-0 left-1/2 w-px bg-ivory/70" aria-hidden />
-            {guide && phase !== "edit" && (
+          {/* Positions are fixed: everyone sees the same order, and exports use it too. */}
+          <div className="relative overflow-hidden rounded-2xl border-4 border-ivory bg-blush shadow-xl sm:rounded-3xl">
+            {rowsOfTiles.map((row, ri) => (
+              <div key={ri} className="flex justify-center">
+                {row.map((m, i) => <div key={m?.user_id ?? `open-${ri}-${i}`} style={{ width: `${100 / perRow}%` }} className="border-ivory/70 [&:not(:last-child)]:border-r">{tileFor(m, m?.user_id ?? `open-${ri}-${i}`)}</div>)}
+              </div>
+            ))}
+            {guide && phase !== "edit" && visible.length === 2 && (
               <svg viewBox="0 0 150 100" preserveAspectRatio="none" className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden>
                 <path d="M75 78 C60 66 52 58 52 49 C52 42 57 37 63 37 C68 37 72 40 75 45" fill="none" stroke="white" strokeOpacity=".75" strokeWidth=".7" strokeDasharray="2 1.5" />
                 <path d="M75 78 C90 66 98 58 98 49 C98 42 93 37 87 37 C82 37 78 40 75 45" fill="none" stroke="white" strokeOpacity=".75" strokeWidth=".7" strokeDasharray="2 1.5" />
@@ -729,7 +815,7 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
                 {myCamOn && !camera.micAvailable && <span className="text-ink-soft">No microphone — video only</span>}
                 {myCamOn && <button className="btn btn-secondary !min-h-11 !px-3" onClick={camera.switchCamera} aria-label="Switch camera">🔄 Switch</button>}
                 {myCamOn && !isAdult && <button className="btn btn-ghost !min-h-11 rounded-full" onClick={camera.stop}>Turn camera off</button>}
-                <label className="ml-auto flex items-center gap-2"><input type="checkbox" className="h-4 w-4 accent-cherry" checked={guide} onChange={(e) => setGuide(e.target.checked)} />Pose guide</label>
+                {visible.length === 2 && <label className="ml-auto flex items-center gap-2"><input type="checkbox" className="h-4 w-4 accent-cherry" checked={guide} onChange={(e) => setGuide(e.target.checked)} />Pose guide</label>}
                 {isHost && (
                   <label className="flex items-center gap-2">Timer
                     <select className="field !min-h-10 !w-auto !py-1" value={room.countdown_seconds} disabled={!!activeRound}
@@ -742,20 +828,21 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
                   <label className="flex items-center gap-2">Layout
                     <select className="field !min-h-10 !w-auto !py-1" value={room.layout}
                       onChange={(e) => void act("update_room_settings", { p_room: roomId, p_patch: { layout: e.target.value } })}>
-                      <option value="strip3">3-photo strip</option><option value="strip4">4-photo strip</option><option value="polaroid">Polaroid</option><option value="square">Square</option>
+                      <option value="strip3">3-photo strip</option><option value="strip4">4-photo strip</option><option value="strip2">2-photo strip</option>
+                      <option value="polaroid">Polaroid</option><option value="square">Grid of 4</option><option value="grid6">Grid of 6</option><option value="trio">Feature + 2</option>
                     </select>
                   </label>
                 )}
               </div>
-              {phase !== "waiting" && <p className="mt-2 text-center font-[family-name:var(--font-hand)] text-2xl text-cherry">{PROMPTS[promptIdx]}</p>}
-              {lastRound?.status === "failed" && !activeRound && <Notice tone="error">That shot didn’t come through (a device may have gone to the background or disconnected). Both tap Ready to try again — your earlier photos are safe.</Notice>}
+              {phase !== "waiting" && <p className="mt-2 text-center font-[family-name:var(--font-hand)] text-2xl text-cherry">{prompts[promptIdx % prompts.length]}</p>}
+              {lastRound?.status === "failed" && !activeRound && <Notice tone="error">That shot didn’t come through (a device may have gone to the background or disconnected). Everyone tap Ready to try again — your earlier photos are safe.</Notice>}
 
               {isAdult && (
                 <div className="mt-3 rounded-2xl border border-cherry/40 bg-blush p-3 text-sm">
                   <div className="flex flex-wrap items-center gap-2">
                     {!hasMine("live_media", "") ? (
                       <button className="btn btn-primary !min-h-11" onClick={() => { setStoppedSharing(false); void act("set_consent", { p_room: roomId, p_purpose: "live_media", p_scope: "", p_granted: true }); }}>Share my camera with my partner</button>
-                    ) : <span className="font-semibold">{liveBoth ? "✓ Both agreed to share cameras" : "✓ You agreed · waiting for your partner"}</span>}
+                    ) : <span className="font-semibold">{liveAll ? "✓ Both agreed to share cameras" : "✓ You agreed · waiting for your partner"}</span>}
                     <button className="btn !min-h-11 bg-burgundy text-white" onClick={stopSharing}>■ Stop sharing</button>
                   </div>
                   <p className="mt-2 text-xs">Your partner can still take screenshots or record their screen.</p>
@@ -770,7 +857,8 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
                 {tab === "filters" ? (
                   <FilterTray filterId={mine.id} strength={mine.strength} match={match} disabled={!!activeRound}
                     onFilter={(id) => setFilter(id, mine.strength, true)} onStrength={(v) => setFilter(mine.id, v, false)} onStrengthCommit={(v) => setFilter(mine.id, v, true)}
-                    onMatch={setMatch} video={localVideoEl} mirror={camera.facing === "user"} partnerFilterName={partner ? getFilter(theirs.id).name : undefined} />
+                    onMatch={setMatch} video={localVideoEl} mirror={camera.facing === "user"}
+                    partnerFilterName={others.length === 1 ? getFilter(effFilter(others[0]).id).name : undefined} />
                 ) : (
                   <EffectsPanel fx={fx} disabled={!!activeRound} onChange={changeFx} onCommit={commitFx} />
                 )}
@@ -781,7 +869,7 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
           {phase === "edit" && editor && (
             <section aria-labelledby="edit-title" className="mt-5 space-y-6">
               <h2 id="edit-title" className="text-3xl">Your strip</h2>
-              <StripEditor layout={room.layout as Layout} editor={editor} shots={shots} onChange={changeEditor} onUndo={undo} canUndo={undoDepth > 0}
+              <StripEditor layout={room.layout as Layout} aspect={aspect} editor={editor} shots={shots} onChange={changeEditor} onUndo={undo} canUndo={undoDepth > 0}
                 onRetake={(i) => { setRetakeTarget(i); window.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" }); }} onFront={setFrontCanvas} />
 
               <section aria-labelledby="notes-title" className="rounded-3xl bg-ivory p-4 sm:p-6">
@@ -789,14 +877,14 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
                 {!revealed ? (
                   <>
                     <label htmlFor="note" className="mt-3 block font-[family-name:var(--font-hand)] text-2xl text-cherry">If you were here right now, I’d…</label>
-                    <textarea id="note" rows={3} className="field mt-2 font-[family-name:var(--font-hand)] text-2xl" value={draft} disabled={myNote === "sealed" || myNote === "skipped"}
+                    <textarea id="note" rows={3} className="field mt-2 font-[family-name:var(--font-hand)] text-2xl" value={draft} disabled={done(myNote)}
                       onChange={(e) => setDraft(clampGraphemes(e.target.value, NOTE_LIMIT))} aria-describedby="note-count" />
                     <div className="mt-1 flex justify-between text-sm text-ink-soft">
                       <span id="note-count">{countGraphemes(draft)} / {NOTE_LIMIT}</span>
-                      <span>Only you can see this until you both turn it over.</span>
+                      <span>Only you can see this until everyone turns it over.</span>
                     </div>
                     <div className="mt-3 flex flex-wrap gap-2">
-                      {myNote === "sealed" || myNote === "skipped" ? (
+                      {done(myNote) ? (
                         !myAgree && <button className="btn btn-secondary" onClick={() => { seal(null); sendStatus(draft.trim() ? "writing" : "none"); }}>Edit my note</button>
                       ) : (
                         <>
@@ -805,26 +893,25 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
                         </>
                       )}
                     </div>
-                    <p className="mt-3 text-sm" role="status">
-                      You: <strong>{myNote === "sealed" ? "Sealed" : myNote === "skipped" ? "Skipped" : myNote === "writing" ? "Writing" : "Not started"}</strong> ·{" "}
-                      {seatLabel(partnerSeat ?? "guest")}: <strong>{partnerNote === "sealed" ? "Sealed" : partnerNote === "skipped" ? "Skipped" : partnerNote === "writing" ? "Writing…" : "Not started"}</strong>
-                    </p>
-                    {(myNote === "sealed" || myNote === "skipped") && (partnerNote === "sealed" || partnerNote === "skipped") && (
+                    <ul className="mt-3 grid gap-1 text-sm" role="status">
+                      <li>You: <strong>{noteLabel(myNote)}</strong></li>
+                      {others.map((o) => <li key={o.user_id}>{avatarOf(o)} {nameOf(o)}: <strong>{noteLabel(noteStatus[o.user_id])}</strong>{agrees.has(o.user_id) && " · ready to turn it over"}</li>)}
+                    </ul>
+                    {done(myNote) && othersDone && (
                       <div className="mt-4">
-                        <button className="btn btn-primary w-full text-lg" disabled={myAgree || !conn.channelOpen}
-                          onClick={() => { setMyAgree(true); peerRef.current?.sendJson({ t: "reveal-agree", agree: true }); }}>
-                          {myAgree ? (partnerAgree ? "Turning it over…" : "Waiting for your partner to turn it over…") : "Turn it over"}
+                        <button className="btn btn-primary w-full text-lg" disabled={myAgree || openCount < others.length}
+                          onClick={() => { setMyAgree(true); meshRef.current?.sendJson({ t: "reveal-agree", agree: true }); }}>
+                          {myAgree ? (everyoneAgreed ? "Turning it over…" : "Waiting for everyone to turn it over…") : "Turn it over"}
                         </button>
-                        {!myAgree && partnerAgree && <p className="mt-2 text-center text-sm">Your partner is ready to turn it over.</p>}
                       </div>
                     )}
                   </>
-                ) : <p className="mt-2 text-ink-soft">You both turned it over ♡</p>}
+                ) : <p className="mt-2 text-ink-soft">You all turned it over ♡</p>}
                 {frontCanvas && (
                   <div className="mt-4">
                     <PostcardFlip3D front={frontCanvas} back={backCanvas} flipped={revealed && showBack} hearts={revealed} tilt
                       className="mx-auto max-h-[70dvh] w-full max-w-xl"
-                      description={revealed && showBack ? `Postcard back. Your partner wrote: ${partnerText ?? "nothing — they kept it secret"}.` : "Postcard front: your photo strip."} />
+                      description={revealed && showBack ? `Postcard back with everyone’s notes: ${others.map((o) => `${nameOf(o)}: ${notesIn[o.user_id] ?? "kept secret"}`).join("; ")}.` : "Postcard front: your photo strip."} />
                     {revealed && <button className="btn btn-secondary mx-auto mt-2 flex" onClick={() => setShowBack((b) => !b)}>{showBack ? "Show the front" : "Show the back"}</button>}
                   </div>
                 )}
@@ -843,14 +930,16 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
                 {(!final || final.rev !== editor.rev || (revealed && !final.withPostcard)) ? (
                   <>
                     {final && final.rev !== editor.rev && <p className="mt-2 text-sm text-ink-soft">You changed the strip since your last copies — make new ones.</p>}
-                    <button className="btn btn-primary mt-3 w-full" onClick={requestFinal} disabled={finalBusy || !conn.channelOpen || !exportApproved} aria-busy={finalBusy}>
+                    <button className="btn btn-primary mt-3 w-full" onClick={requestFinal} disabled={finalBusy || openCount === 0 || !exportApproved} aria-busy={finalBusy}>
                       {finalBusy ? "Making your copies…" : revealed ? "Make our copies (strip + postcard)" : "Make our copies"}
                     </button>
                     {!revealed && <p className="mt-2 text-sm text-ink-soft">Tip: turn the postcard over first to include the back.</p>}
                   </>
                 ) : (
                   <>
-                    <p className="mt-2 font-semibold" role="status">{final.partnerHas ? "✓ Both copies ready — identical files on both devices." : "Sending your partner’s copy…"}</p>
+                    <p className="mt-2 font-semibold" role="status">
+                      {isHost ? (final.delivered >= final.total ? `✓ Copies ready — identical files sent to all ${final.total + 1} of you.` : `Sending copies… ${final.delivered} of ${final.total}`) : "✓ Your copy is ready — the same file everyone gets."}
+                    </p>
                     {final.error && <p className="error-text mt-1">{final.error} <button className="underline" onClick={requestFinal}>Send again</button></p>}
                     <div className="mt-3 grid gap-2 sm:grid-cols-3">
                       <button className="btn btn-primary" disabled={!final.strip} onClick={() => downloadBlob(new Blob([final.strip as BlobPart], { type: "image/png" }), `klikilig-strip-${editor.rev}.png`)}>Download photo strip</button>
@@ -865,9 +954,8 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
           )}
         </section>
 
-        {/* Developing strip: desktop panel, mobile expandable */}
-        <aside aria-label="Photo strip progress" className="lg:sticky lg:top-4 lg:self-start">
-          <details className="rounded-3xl bg-blush p-4 lg:open:block" open>
+        <aside aria-label="Photo strip progress" className="space-y-4 lg:sticky lg:top-4 lg:self-start">
+          <details className="rounded-3xl bg-blush p-4" open>
             <summary className="cursor-pointer list-none font-semibold">
               <span className="font-serif text-xl">Your strip</span> <span className="ml-2 text-sm text-ink-soft">{doneCount} of {targetShots} photos</span>
             </summary>
@@ -881,6 +969,19 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
             </ol>
             {retakeTarget !== null && <p className="mt-2 text-sm">Retaking photo {retakeTarget + 1}. The current one stays until the new one is done. <button className="underline" onClick={() => setRetakeTarget(null)}>Cancel</button></p>}
           </details>
+          <section aria-labelledby="people-title" className="rounded-3xl bg-ivory p-4">
+            <h2 id="people-title" className="font-serif text-xl">In this booth <span className="text-sm text-ink-soft">{members.length}/{maxMembers}</span></h2>
+            <ul className="mt-2 grid gap-1 text-sm">
+              {members.map((m) => (
+                <li key={m.user_id} className="flex items-center gap-2">
+                  <span className="text-lg" aria-hidden>{avatarOf(m)}</span>
+                  <span className="flex-1 truncate">{nameOf(m)}{m.seat === "host" && <span className="text-ink-soft"> · host</span>}</span>
+                  <span className={`text-xs ${m.ready ? "font-semibold text-cherry" : "text-ink-soft"}`}>{m.user_id === userId ? (m.ready ? "Ready" : "You") : statusOf(m)}</span>
+                </li>
+              ))}
+            </ul>
+            {isHost && !full && <button className="btn btn-secondary mt-3 w-full !min-h-11" onClick={() => setInviteOpen(true)}>+ Invite {isGroup ? "more people" : "your person"}</button>}
+          </section>
         </aside>
       </main>
 
@@ -890,23 +991,53 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
         </div>
       )}
 
-      <InviteSheet open={inviteOpen} onClose={() => setInviteOpen(false)} roomId={roomId} guestJoined={Boolean(partner)} expiresAt={room.expires_at} />
+      <InviteSheet open={inviteOpen} onClose={() => setInviteOpen(false)} roomId={roomId} memberCount={members.length} maxMembers={maxMembers} expiresAt={room.expires_at} />
 
       <Dialog open={menuOpen} onClose={() => setMenuOpen(false)} title="Room options" labelledBy="menu-title">
-        <p className="text-sm text-ink-soft">Expires {new Date(room.expires_at).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" })}. You’re the {isHost ? "host (left)" : "guest (right)"}.</p>
+        <p className="text-sm text-ink-soft">Expires {new Date(room.expires_at).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" })}. {isHost ? "You’re the host." : "You’re a guest."}</p>
         <div className="mt-4 grid gap-2">
-          {isHost && !partner && <button className="btn btn-secondary" onClick={() => { setMenuOpen(false); setInviteOpen(true); }}>Invite partner</button>}
+          {isHost && !isAdult && (
+            <label className="flex items-center justify-between gap-2 rounded-2xl border border-rose p-3 text-sm font-semibold">Group size
+              <select className="field !min-h-10 !w-auto !py-1" value={maxMembers} disabled={!!activeRound}
+                onChange={(e) => void act("update_room_settings", { p_room: roomId, p_patch: { max_members: Number(e.target.value) } })}>
+                {[2, 3, 4, 5].map((n) => <option key={n} value={n} disabled={n < members.length}>{n === 2 ? "2 people (couple)" : `Up to ${n} people`}</option>)}
+              </select>
+            </label>
+          )}
+          {isHost && !full && <button className="btn btn-secondary" onClick={() => { setMenuOpen(false); setInviteOpen(true); }}>Invite people</button>}
           <Link className="btn btn-secondary" href="/dashboard">Back to dashboard</Link>
           {isHost
-            ? <button className="btn btn-secondary" onClick={async () => { if (confirm("End this room? Both of you will be disconnected. Anything not downloaded or saved will be gone.")) { if (await act("end_room", { p_room: roomId })) router.replace("/dashboard"); } }}>End room</button>
+            ? <button className="btn btn-secondary" onClick={async () => { if (confirm("End this room? Everyone will be disconnected. Anything not downloaded or saved will be gone.")) { if (await act("end_room", { p_room: roomId })) router.replace("/dashboard"); } }}>End room</button>
             : <button className="btn btn-secondary" onClick={async () => { if (confirm("Leave this room? Anything not downloaded or saved will be gone on this device.")) { if (await act("leave_room", { p_room: roomId })) router.replace("/dashboard"); } }}>Leave room</button>}
-          {partner && (
+          {isHost && others.length > 0 && (
             <details className="rounded-2xl border border-rose p-3">
-              <summary className="cursor-pointer font-semibold">Block or report your partner</summary>
-              <p className="mt-2 text-sm text-ink-soft">They’ll be removed from this room and can’t join your rooms again. No photos are attached to a report.</p>
+              <summary className="cursor-pointer font-semibold">Remove someone</summary>
+              <ul className="mt-2 grid gap-2">
+                {others.map((o) => (
+                  <li key={o.user_id} className="flex items-center justify-between gap-2 text-sm">
+                    <span>{avatarOf(o)} {nameOf(o)}</span>
+                    <button className="btn btn-secondary !min-h-10 !px-3 text-sm" onClick={async () => { if (confirm(`Remove ${nameOf(o)} from this booth? They can rejoin with the link unless you block them.`)) await act("remove_member", { p_room: roomId, p_user: o.user_id }); }}>Remove</button>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+          {others.length > 0 && (
+            <details className="rounded-2xl border border-rose p-3">
+              <summary className="cursor-pointer font-semibold">Block or report someone</summary>
+              <p className="mt-2 text-sm text-ink-soft">{isHost ? "They’ll be removed from this booth and can’t join your rooms again." : "You’ll leave this booth, and they can’t join rooms with you again."} No photos are attached to a report.</p>
+              <label htmlFor="block-who" className="label mt-2">Who?</label>
+              <select id="block-who" className="field" value={blockTarget} onChange={(e) => setBlockTarget(e.target.value)}>
+                <option value="">Choose a person</option>
+                {others.map((o) => <option key={o.user_id} value={o.user_id}>{nameOf(o)}</option>)}
+              </select>
               <label htmlFor="reason" className="label mt-2">What happened? (optional)</label>
               <textarea id="reason" className="field" maxLength={500} value={blockReason} onChange={(e) => setBlockReason(e.target.value)} />
-              <button className="btn btn-primary mt-2 w-full" onClick={async () => { stopSharing(); if (await act("block_partner", { p_room: roomId, p_reason: blockReason || null })) router.replace("/dashboard"); }}>Block{blockReason ? " and report" : ""}</button>
+              <button className="btn btn-primary mt-2 w-full" disabled={!blockTarget} onClick={async () => {
+                if (isAdult || !isHost) stopSharing();
+                if (await act("block_member", { p_room: roomId, p_user: blockTarget, p_reason: blockReason || null }) && !isHost) router.replace("/dashboard");
+                setBlockTarget(""); setBlockReason("");
+              }}>Block{blockReason ? " and report" : ""}</button>
             </details>
           )}
         </div>
@@ -920,10 +1051,10 @@ function ShotPreview({ canvas }: { canvas: HTMLCanvasElement }) {
   useEffect(() => {
     const c = ref.current;
     if (!c) return;
-    c.width = 300; c.height = 200;
-    c.getContext("2d")!.drawImage(canvas, 0, 0, 300, 200);
+    c.width = 300; c.height = Math.round((300 * canvas.height) / canvas.width);
+    c.getContext("2d")!.drawImage(canvas, 0, 0, c.width, c.height);
   }, [canvas]);
-  return <canvas ref={ref} className="block aspect-[3/2] w-full" role="img" aria-label="Captured photo pair" />;
+  return <canvas ref={ref} className="block h-auto w-full" role="img" aria-label="Captured group photo" />;
 }
 
 function Centered({ children }: { children: React.ReactNode }) {
