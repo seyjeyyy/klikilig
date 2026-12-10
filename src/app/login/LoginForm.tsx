@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { AuthShell, Notice, NotConfigured } from "@/components/AuthShell";
+import { GoogleButton } from "@/components/GoogleButton";
 import { ResendConfirmation } from "@/components/ResendConfirmation";
 import { supabaseConfigured } from "@/lib/env";
 import { intentPath, parseIntent, safeNext } from "@/lib/safe-next";
@@ -41,7 +42,9 @@ export function LoginForm() {
       {!supabaseConfigured() && <NotConfigured />}
       {verified && <Notice tone="success">Email verified. Log in to continue.</Notice>}
       {params.get("notice") === "password-updated" && <Notice tone="success">Password updated. Log in with your new password.</Notice>}
+      {params.get("error") === "google" && !error && <Notice tone="error">Google sign-in didn’t finish. Try again, or log in with your email and password.</Notice>}
       {error && <Notice tone="error">{error}</Notice>}
+      <GoogleButton intent={intent} next={params.get("next")} />
       <form onSubmit={submit} noValidate className="space-y-4">
         <div>
           <label htmlFor="email" className="label">Email</label>

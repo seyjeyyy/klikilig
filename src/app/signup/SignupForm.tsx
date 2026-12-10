@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { AuthShell, Notice, NotConfigured } from "@/components/AuthShell";
+import { GoogleButton } from "@/components/GoogleButton";
 import { ResendConfirmation } from "@/components/ResendConfirmation";
 import { supabaseConfigured } from "@/lib/env";
 import { intentPath, parseIntent } from "@/lib/safe-next";
@@ -69,6 +70,7 @@ export function SignupForm() {
     <AuthShell title="Create your account" subtitle={intent === "invite" ? "Sign up to accept your private invitation." : intent === "create" ? "Sign up to create your booth." : "It only takes a minute."}>
       {!supabaseConfigured() && <NotConfigured />}
       {formError && <Notice tone="error">{formError}</Notice>}
+      <GoogleButton intent={intent} label="Sign up with Google" hint="No password or confirmation email needed." />
       <form onSubmit={submit} noValidate className="space-y-4">
         <div>
           <label htmlFor="name" className="label">What should your partner call you?</label>
