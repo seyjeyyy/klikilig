@@ -96,6 +96,22 @@ Safety nets for old templates and misconfiguration:
 
 Raw URLs, codes, tokens and passwords are never logged.
 
+### 2.5 Google sign-in
+
+The "Continue with Google" button (log in, sign up and the invitation page) is off until Google is enabled in Supabase. Until then, clicking it returns to the login page with "Google sign-in didn't finish".
+
+1. **Google Cloud console → Google Auth Platform → Clients → Create client**, type **Web application**.
+   - Authorized JavaScript origins: `https://YOUR-PRODUCTION-DOMAIN` (and `http://localhost:3000` while developing).
+   - Authorized redirect URIs: the **Callback URL** shown on Supabase's Google provider page (`https://YOUR-PROJECT-REF.supabase.co/auth/v1/callback`).
+   - Branding: set the app name **Klikilig** and logo so the consent screen doesn't show the project ID.
+2. **Supabase → Authentication → Sign In / Providers → Google**: enable it and paste the Client ID and Client Secret.
+3. **Supabase → Authentication → URL Configuration**: the `/auth/confirm/**` redirect URLs from 2.2 already cover Google. Nothing new to add.
+4. Apply the new migration (`npx supabase db push`). It gives Google accounts their real name (`full_name`) instead of a blank display name.
+
+How it works: the button calls `signInWithOAuth` with `redirectTo = <origin>/auth/confirm/<intent>?via=google`. That's the same handler as the email links, so the PKCE code exchange, the pending-invitation and "Create a room" continuations, and the `next` page all work unchanged. Cancelled or failed Google sign-ins go to `/login?error=google`. In Messenger/Instagram in-app browsers, which Google blocks, the button is replaced by an "Open in browser" hint.
+
+If someone signs in with Google using the same email as an existing email/password account, Supabase links the two (the email is verified by Google).
+
 ## 3. Invitations
 
 - **Link shape:** `https://YOUR-DOMAIN/invite#<43-char opaque token>`. Only its SHA-256 digest is stored (`room_invites.token_digest`), and the fragment is never sent in HTTP requests, logs or `Referer` headers.

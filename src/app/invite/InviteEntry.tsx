@@ -3,8 +3,10 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Notice } from "@/components/AuthShell";
+import { GoogleButton } from "@/components/GoogleButton";
 import { StampMark } from "@/components/Logo";
 import { friendlyError } from "@/lib/errors";
+import { isInAppBrowser } from "@/lib/oauth";
 import { getBrowserSupabase } from "@/lib/supabase/client";
 
 type Inspect =
@@ -16,10 +18,6 @@ type Inspect =
 
 const TOKEN_RE = /^[A-Za-z0-9_-]{20,128}$/;
 
-function isInAppBrowser() {
-  const ua = navigator.userAgent;
-  return /FBAN|FBAV|FB_IAB|Instagram|Messenger|Line\/|MicroMessenger|TikTok|Snapchat/i.test(ua);
-}
 
 export function InviteEntry() {
   const params = useSearchParams();
@@ -34,7 +32,7 @@ export function InviteEntry() {
   useEffect(() => {
     const raw = window.location.hash.slice(1);
     const token = TOKEN_RE.test(raw) ? raw : null;
-    const inapp = isInAppBrowser();
+    const inapp = isInAppBrowser(navigator.userAgent);
     // eslint-disable-next-line react-hooks/set-state-in-effect -- reads browser-only location/user agent
     setInApp(inapp);
     setHadFragment(Boolean(token));
@@ -125,7 +123,10 @@ function Body({ info, hadFragment, verified, joining, joinError, onJoin, adultAc
             <p className="text-sm font-semibold uppercase tracking-widest text-cherry">Private invitation</p>
             <h1 className="mt-1 text-4xl leading-tight">Someone made you a photo booth ♡</h1>
             <p className="mt-3 text-ink-soft">Log in or create a free account to see who it’s from and join. We’ll bring you right back here.</p>
-            <div className="mt-6 grid gap-3">
+            <div className="mt-6">
+              <GoogleButton intent="invite" label="Join with Google" quietInApp />
+            </div>
+            <div className="grid gap-3">
               <Link href="/signup?intent=invite" className="btn btn-primary">Sign up to join</Link>
               <Link href="/login?intent=invite" className="btn btn-secondary">I have an account — Log in</Link>
             </div>

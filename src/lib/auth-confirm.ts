@@ -4,7 +4,8 @@ import type { EmailOtpType } from "@supabase/supabase-js";
 import { NextResponse, type NextRequest } from "next/server";
 import { CONTINUATION_COOKIE, decodeContinuation } from "@/lib/continuation";
 import { SUPABASE_PUBLISHABLE_KEY, SUPABASE_URL, supabaseConfigured } from "@/lib/env";
-import { intentPath, parseIntent, type Intent } from "@/lib/safe-next";
+import { OAUTH_GOOGLE, OAUTH_MARK } from "@/lib/oauth";
+import { intentPath, parseIntent, safeNext, type Intent } from "@/lib/safe-next";
 
 const OTP_TYPES: EmailOtpType[] = ["signup", "email", "recovery", "email_change", "invite", "magiclink"];
 
@@ -27,6 +28,9 @@ export async function handleEmailConfirmation(request: NextRequest, intentParam?
   const type = OTP_TYPES.includes(rawType as EmailOtpType) ? (rawType as EmailOtpType) : null;
   const intent: Intent = parseIntent(intentParam ?? url.searchParams.get("intent"));
   const isRecovery = intentParam === "recovery" || type === "recovery";
+  // Google sign-in returns here too (see src/lib/oauth.ts). Its errors go back to the login page.
+  const viaGoogle = url.searchParams.get(OAUTH_MARK) === OAUTH_GOOGLE;
+  const next = safeNext(url.searchParams.get("next"), "");
 
   if (!supabaseConfigured()) {
     return NextResponse.redirect(new URL(`/auth/status?state=unknown&intent=${isRecovery ? "recovery" : intent}`, origin), { status: 303 });
@@ -56,11 +60,16 @@ export async function handleEmailConfirmation(request: NextRequest, intentParam?
   const successDestination = (): string => {
     if (isRecovery) return "/reset-password";
     const cont = decodeContinuation(request.cookies.get(CONTINUATION_COOKIE)?.value);
-    if (cont?.kind === "invite") return "/invite?verified=1";
-    if (cont?.kind === "create") return "/create?verified=1";
+    // Google accounts need no "email verified" banner.
+    const flag = viaGoogle ? "" : "?verified=1";
+    if (cont?.kind === "invite") return `/invite${flag}`;
+    if (cont?.kind === "create") return `/create${flag}`;
+    if (next) return next;
     // Continuation missing (e.g. link opened in another browser): the target page explains next steps.
-    return `${intentPath(intent)}?verified=1`;
+    return `${intentPath(intent)}${flag}`;
   };
+
+  const googleFailed = () => finish(`/login?error=google&intent=${intent}${next ? `&next=${encodeURIComponent(next)}` : ""}`);
 
   const alreadySignedIn = async (): Promise<boolean> => {
     const { data } = await supabase.auth.getUser();
@@ -69,6 +78,12 @@ export async function handleEmailConfirmation(request: NextRequest, intentParam?
 
   const statusPage = (state: string) =>
     finish(`/auth/status?state=${state}&intent=${isRecovery ? "recovery" : intent}`);
+
+  if (viaGoogle && (errorCode || url.searchParams.get("error"))) {
+    // Cancelled at Google, provider not enabled, or a redirect URL that isn't allow-listed.
+    if (await alreadySignedIn()) return finish(successDestination());
+    return googleFailed();
+  }
 
   if (errorCode) {
     if (await alreadySignedIn()) return finish(successDestination().replace("verified=1", "notice=signed-in"));
@@ -93,6 +108,7 @@ export async function handleEmailConfirmation(request: NextRequest, intentParam?
     const { error } = await supabase.auth.exchangeCodeForSession(code);
     if (!error) return finish(successDestination());
     if (await alreadySignedIn()) return finish(successDestination().replace("verified=1", "notice=signed-in"));
+    if (viaGoogle) return googleFailed();
     // Supabase only issues a PKCE code after verifying the email. If the verifier is missing
     // (link opened in a different browser/app), the email IS verified but this browser has no session.
     const verifierMissing = /verifier|code_verifier|flow state/i.test(error.message) || error.code === "flow_state_not_found";

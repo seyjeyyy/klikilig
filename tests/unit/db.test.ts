@@ -47,7 +47,7 @@ async function rpcError(user: string | null, sql: string, params: unknown[] = []
 beforeAll(async () => {
   db = new PGlite({ extensions: { pgcrypto } });
   await db.exec(STUBS);
-  for (const file of ["20261209000001_klikilig_core.sql", "20261209000002_group_booth_profiles.sql"]) {
+  for (const file of ["20261209000001_klikilig_core.sql", "20261209000002_group_booth_profiles.sql", "20261210000003_oauth_profile_names.sql"]) {
     await db.exec(readFileSync(join(__dirname, "../../supabase/migrations", file), "utf8"));
   }
   for (const [id, name] of [[HOST, "Ria"], [GUEST, "Migs"], [OTHER, "Stranger"], [P4, "Ana"], [P5, "Ben"], [P6, "Cara"], [P7, "Dan"]]) {
@@ -66,6 +66,14 @@ describe("database operations", () => {
   it("profiles are created from signup metadata", async () => {
     const rows = await rpc<{ display_name: string }[]>(null, `select display_name from public.profiles where id = $1`, [HOST]);
     expect(rows[0].display_name).toBe("Ria");
+  });
+
+  it("Google sign-ups get their real name; an explicit display name still wins", async () => {
+    const G1 = "88888888-8888-4888-8888-888888888888", G2 = "99999999-9999-4999-8999-999999999999";
+    await db.query(`insert into auth.users (id, raw_user_meta_data) values ($1, $2)`, [G1, JSON.stringify({ full_name: "  Juan dela Cruz  ", name: "Juan", avatar_url: "https://x" })]);
+    await db.query(`insert into auth.users (id, raw_user_meta_data) values ($1, $2)`, [G2, JSON.stringify({ display_name: "Ria", full_name: "Maria Clara" })]);
+    const rows = await rpc<{ id: string; display_name: string }[]>(null, `select id, display_name from public.profiles where id in ($1, $2) order by id`, [G1, G2]);
+    expect(rows).toEqual([{ id: G1, display_name: "Juan dela Cruz" }, { id: G2, display_name: "Ria" }]);
   });
 
   it("create_room is atomic and idempotent per key", async () => {
