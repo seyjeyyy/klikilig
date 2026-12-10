@@ -26,6 +26,8 @@ export const metadata: Metadata = {
   },
   twitter: { card: "summary_large_image", title: "Klikilig", description: "You’re invited to a private photo booth." },
   robots: { index: true, follow: true },
+  // Google Search Console ownership (public value), needed to verify the Google sign-in branding.
+  verification: { google: "W_qd0t40CUnP-VnjubEWigSMw0V2Hc4Z_3ydbb1efm0" },
 };
 
 export const viewport: Viewport = { themeColor: "#FFF8EF", width: "device-width", initialScale: 1, viewportFit: "cover" };
