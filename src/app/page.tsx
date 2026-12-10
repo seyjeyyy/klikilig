@@ -15,7 +15,7 @@ export default function Home() {
           <div className="card flex flex-col items-start gap-4 p-6 sm:flex-row sm:items-center sm:justify-between sm:p-8">
             <div>
               <h2 className="text-2xl text-burgundy sm:text-3xl">Your photos stay between your devices</h2>
-              <p className="mt-1 text-ink-soft">No uploads to our servers. <Link href="/how-it-works" className="font-semibold text-cherry underline underline-offset-4">Read the details</Link></p>
+              <p className="mt-1 text-ink-soft">No uploads to our servers. <Link href="/privacy" className="font-semibold text-cherry underline underline-offset-4">Read the details</Link></p>
             </div>
             <Link href="/create" className="btn btn-primary shrink-0">Create a room</Link>
           </div>

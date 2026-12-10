@@ -8,6 +8,8 @@ export function SiteFooter() {
         <nav aria-label="Footer" className="flex gap-4">
           <Link href="/how-it-works" className="underline-offset-4 hover:underline">How it works</Link>
           <Link href="/strips" className="underline-offset-4 hover:underline">My Strips</Link>
+          <Link href="/privacy" className="underline-offset-4 hover:underline">Privacy</Link>
+          <Link href="/terms" className="underline-offset-4 hover:underline">Terms</Link>
         </nav>
       </div>
     </footer>

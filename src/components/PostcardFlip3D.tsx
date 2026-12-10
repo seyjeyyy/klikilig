@@ -144,11 +144,12 @@ export function PostcardFlip3D({ front, back, flipped, hearts = false, tilt = tr
       let visible = true;
       const io = new IntersectionObserver(([e]) => { visible = e.isIntersecting; });
       io.observe(wrap);
-      const clock = new THREE.Clock();
-      const loop = () => {
+      const timer = new THREE.Timer();
+      const loop = (now?: number) => {
         raf = requestAnimationFrame(loop);
+        timer.update(now);
         if (!visible) return;
-        const t = clock.getElapsedTime();
+        const t = timer.getElapsed();
         const target = flippedRef.current ? Math.PI : 0;
         rotY += (target - rotY) * 0.085;
         card.rotation.y = rotY + pointer.x * 0.18;

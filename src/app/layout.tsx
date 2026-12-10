@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Bebas_Neue, Caveat, DM_Sans, DM_Serif_Text, Fredoka, Pacifico, Space_Mono } from "next/font/google";
 import { AuthFragmentHandler } from "@/components/AuthFragmentHandler";
+import { siteOrigin } from "@/lib/env";
 import "./globals.css";
 
 const serif = DM_Serif_Text({ weight: "400", subsets: ["latin", "latin-ext"], variable: "--font-dm-serif", display: "swap" });
@@ -12,7 +13,7 @@ const display = Bebas_Neue({ weight: "400", subsets: ["latin", "latin-ext"], var
 const round = Fredoka({ subsets: ["latin", "latin-ext"], variable: "--font-fredoka", display: "swap" });
 const mono = Space_Mono({ weight: ["400", "700"], subsets: ["latin", "latin-ext"], variable: "--font-space-mono", display: "swap" });
 
-const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000";
+const siteUrl = siteOrigin();
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
