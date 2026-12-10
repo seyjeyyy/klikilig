@@ -24,11 +24,13 @@ type Props = {
   onUndo: () => void;
   canUndo: boolean;
   onRetake: (shotIndex: number) => void;
+  /** False once the group has changed: the old group can't be photographed again. */
+  canRetake?: boolean;
   disabled?: boolean;
   onFront?: (c: HTMLCanvasElement) => void;
 };
 
-export function StripEditor({ layout, aspect, editor, shots, onChange, onUndo, canUndo, onRetake, disabled, onFront }: Props) {
+export function StripEditor({ layout, aspect, editor, shots, onChange, onUndo, canUndo, onRetake, canRetake = true, disabled, onFront }: Props) {
   const previewRef = useRef<HTMLCanvasElement>(null);
   const [tool, setTool] = useState<"move" | "draw">("move");
   const [ink, setInk] = useState(INKS[0]);
@@ -231,7 +233,7 @@ export function StripEditor({ layout, aspect, editor, shots, onChange, onUndo, c
                 <span className="flex-1 text-sm font-semibold">Photo {i + 1}</span>
                 <button className="btn-ghost rounded-full text-sm" aria-label={`Move photo ${i + 1} up`} disabled={i === 0 || disabled} onClick={() => moveShot(i, -1)}>↑</button>
                 <button className="btn-ghost rounded-full text-sm" aria-label={`Move photo ${i + 1} down`} disabled={i === editor.order.length - 1 || disabled} onClick={() => moveShot(i, 1)}>↓</button>
-                <button className="btn btn-secondary !min-h-10 !px-3 !py-1 text-sm" onClick={() => onRetake(shotIdx)} disabled={disabled}>Retake</button>
+                <button className="btn btn-secondary !min-h-10 !px-3 !py-1 text-sm" onClick={() => onRetake(shotIdx)} disabled={disabled || !canRetake}>Retake</button>
               </li>
             ))}
           </ol>

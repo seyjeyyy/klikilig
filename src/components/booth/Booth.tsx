@@ -14,6 +14,7 @@ import {
 } from "@/lib/booth/compose";
 import { anyEffect, normalizeEffects, startLiveEffects, type EffectsState } from "@/lib/booth/effects";
 import { MeshSession, type LinkState, type SignalMsg } from "@/lib/booth/peer";
+import { commitShot, emptyStrip, groupChanged, mergeRetake, nextShotIndex, NO_RETAKE, sanitizeRetake, type Retake } from "@/lib/booth/strip";
 import type { Received } from "@/lib/booth/transfer";
 import { friendlyError } from "@/lib/errors";
 import { getFilter } from "@/lib/filters";
@@ -344,9 +345,9 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
   const finishedRef = useRef(new Set<string>());
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const captureCancelled = useRef(false);
-  const [shots, setShots] = useState<(HTMLCanvasElement | null)[]>([]);
-  const [shotPeople, setShotPeople] = useState(2);
-  const [retakeTarget, setRetakeTarget] = useState<number | null>(null);
+  const [strip, setStrip] = useState(() => emptyStrip<HTMLCanvasElement>());
+  const { shots, people: shotPeople } = strip;
+  const [retake, setRetake] = useState<Retake>(NO_RETAKE);
   const [countdownEnd, setCountdownEnd] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [flash, setFlash] = useState(false);
@@ -451,9 +452,9 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
       if (r.status === "completed" && pendingShots.current.has(r.id)) {
         const shot = pendingShots.current.get(r.id)!;
         pendingShots.current.delete(r.id);
-        setShotPeople(roundPositions(r).length);
-        setShots((prev) => { const n = [...prev]; n[r.shot_index] = shot; return n; });
-        setRetakeTarget((t) => (t === r.shot_index ? null : t));
+        const people = roundPositions(r).length;
+        setStrip((prev) => commitShot(prev, people, r.shot_index, shot));
+        setRetake((t) => (t.shot === r.shot_index ? { ...t, shot: null } : t));
       }
       if (r.status !== "scheduled" && r.status !== "completed") {
         pendingShots.current.delete(r.id);
@@ -464,15 +465,28 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
 
   useEffect(() => () => { timers.current.forEach(clearTimeout); }, []);
 
-  const nextShot = useMemo(() => {
-    if (retakeTarget !== null) return retakeTarget;
-    for (let i = 0; i < targetShots; i++) if (!shots[i]) return i;
-    return null;
-  }, [retakeTarget, shots, targetShots]);
+  const changedGroup = groupChanged(strip, members.length);
+  const retakeTarget = changedGroup ? null : retake.shot;
+  const nextShot = nextShotIndex(strip, targetShots, members.length, retake.shot);
   const doneCount = Array.from({ length: targetShots }, (_, i) => shots[i]).filter(Boolean).length;
   const allDone = nextShot === null;
   const activeRound = snap?.rounds.find((r) => r.status === "scheduled") ?? null;
   const lastRound = snap?.rounds[snap.rounds.length - 1] ?? null;
+
+  // A retake belongs to the whole booth: everyone goes back to the cameras, or nobody can be ready for it.
+  const askRetake = (shot: number | null) => {
+    const next: Retake = { shot, rev: retake.rev + 1, author: myPos ?? 0 };
+    setRetake(next);
+    meshRef.current?.sendJson({ t: "retake", ...next });
+  };
+  useEffect(() => {
+    if (retakeTarget !== null) window.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
+  }, [retakeTarget, reduced]);
+  // After a cancelled retake, don't stay "ready" for a photo nobody is taking.
+  const staleReady = allDone && !activeRound && Boolean(me?.ready);
+  useEffect(() => {
+    if (staleReady) void rpc("set_ready", { p_room: roomId, p_ready: false }).then(() => { poke(); void refresh(); });
+  }, [staleReady, roomId, poke, refresh]);
 
   // ---------------------------------------------------------------- editor sync
   const dateLabel = useMemo(() => new Date().toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" }), []);
@@ -481,9 +495,6 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
   useEffect(() => { editorRef.current = editor; }, [editor]);
   const [undoDepth, setUndoDepth] = useState(0);
   const history = useRef<EditorState[]>([]);
-  useEffect(() => {
-    if (allDone && !editorRef.current) setEditor(defaultEditor(targetShots, dateLabel));
-  }, [allDone, targetShots, dateLabel]);
   const pushEditor = (st: EditorState) => { editorRef.current = st; setUndoDepth(history.current.length); setEditor(st); meshRef.current?.sendJson({ t: "editor", state: st }); };
   const changeEditor = (next: EditorState) => {
     const cur = editorRef.current;
@@ -496,14 +507,14 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
     if (!prev) return;
     pushEditor({ ...prev, rev: (editorRef.current?.rev ?? 0) + 1, author: myPos ?? 0 });
   };
-  // A changed group size makes earlier shots incompatible: start the strip over.
+  // Someone leaving never clears a normal strip. In adult private mode it does: photos need both people's agreement.
   const lastCount = useRef(members.length);
   useEffect(() => {
-    if (members.length && lastCount.current && members.length !== lastCount.current && shots.some(Boolean)) {
-      setShots([]); setEditor(null); editorRef.current = null; setRetakeTarget(null);
+    if (isAdult && members.length && lastCount.current && members.length !== lastCount.current) {
+      setStrip((prev) => (prev.shots.some(Boolean) ? emptyStrip(prev.epoch + 1) : prev));
     }
     lastCount.current = members.length;
-  }, [members.length, shots]);
+  }, [members.length, isAdult]);
 
   const [frontCanvas, setFrontCanvas] = useState<HTMLCanvasElement | null>(null);
   const aspect = shotAspect(shotPeople);
@@ -519,11 +530,14 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
   const [showBack, setShowBack] = useState(true);
   const sealedText = useRef<string | null>(null);
   const [sealedNote, setSealedNote] = useState<string | null>(null);
+  // Once everyone has turned the postcard over, the notes stay on it even if someone leaves.
+  const [keptNotes, setKeptNotes] = useState<{ name: string; note: string | null }[] | null>(null);
   const seal = (t: string | null) => { sealedText.current = t; setSealedNote(t); };
   const noteSentTo = useRef(new Set<string>());
   const otherIds = useMemo(() => others.map((o) => o.user_id), [others]);
   const everyoneAgreed = myAgree && others.length > 0 && otherIds.every((u) => agrees.has(u));
-  const revealed = others.length > 0 && otherIds.every((u) => u in notesIn) && otherIds.every((u) => acks.has(u));
+  const justRevealed = others.length > 0 && otherIds.every((u) => u in notesIn) && otherIds.every((u) => acks.has(u));
+  const revealed = justRevealed || keptNotes !== null;
 
   const sendStatus = (s: NoteStatus) => { setMyNote(s); meshRef.current?.sendJson({ t: "note-status", status: s }); };
   useEffect(() => {
@@ -543,10 +557,14 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
   }, [everyoneAgreed, otherIds]);
   useEffect(() => { trySendNotes(); }, [trySendNotes, openCount]);
 
-  const backNotes = useCallback((withText: boolean) => members.map((m) => ({
+  const backNotes = useCallback((withText: boolean) => (withText && keptNotes) || members.map((m) => ({
     name: m.user_id === userId ? (snap?.names[userId] || "Me") : nameOf(m),
     note: withText ? (m.user_id === userId ? sealedNote : notesIn[m.user_id] ?? null) : "Sealed ♡",
-  })), [members, userId, snap?.names, nameOf, notesIn, sealedNote]);
+  })), [members, userId, snap?.names, nameOf, notesIn, sealedNote, keptNotes]);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- freeze the notes at the moment of the reveal
+    if (justRevealed && !keptNotes) setKeptNotes(backNotes(true));
+  }, [justRevealed, keptNotes, backNotes]);
 
   const backCanvas = useMemo(() => {
     if (!frontCanvas) return null;
@@ -556,24 +574,47 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
   // ---------------------------------------------------------------- final copies (host renders once, sends to everyone)
   const [final, setFinal] = useState<FinalState | null>(null);
   const [finalBusy, setFinalBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+
+  const lastStrip = useRef(strip);
+  useEffect(() => {
+    const prev = lastStrip.current;
+    lastStrip.current = strip;
+    if (prev.epoch !== strip.epoch) {
+      // A new strip: nothing from the old one carries over.
+      editorRef.current = null; history.current = []; sealedText.current = null; noteSentTo.current.clear();
+      setEditor(null); setUndoDepth(0); setFinal(null); setSaved(false); setRetake((t) => ({ ...t, shot: null }));
+      setDraft(""); setSealedNote(null); setMyNote("none"); setNoteStatus({}); setMyAgree(false); setAgrees(new Set()); setNotesIn({}); setAcks(new Set()); setKeptNotes(null);
+    } else if (prev !== strip && isHost && editorRef.current) {
+      // A retaken photo makes a new version, so old copies (and adult-mode approvals) no longer count.
+      const next = { ...editorRef.current, rev: editorRef.current.rev + 1, author: myPos ?? 0 };
+      editorRef.current = next;
+      setEditor(next);
+      meshRef.current?.sendJson({ t: "editor", state: next });
+    }
+    if (allDone && !editorRef.current) setEditor(defaultEditor(targetShots, dateLabel));
+  }, [strip, allDone, targetShots, dateLabel, isHost, myPos]);
   const exportScope = String(editor?.rev ?? 0);
   const exportApproved = !isAdult || consentCount("export", exportScope) >= everyone;
 
-  const renderAndSend = useCallback(async (rev: number) => {
+  const renderFiles = useCallback(async (ed: EditorState, layout: Layout) => {
+    await ensureFonts();
+    const front = renderFront(layout, ed, shots, aspect);
+    const strip = new Uint8Array(await (await canvasToBlob(front)).arrayBuffer());
+    if (!revealed) return { strip };
+    const back = renderBack(front.width, front.height, { dateLabel: ed.date || dateLabel, notes: backNotes(true) });
+    return { strip, postcard: new Uint8Array(await (await canvasToBlob(renderPostcardSpread(front, back))).arrayBuffer()) };
+  }, [shots, aspect, revealed, dateLabel, backNotes]);
+
+  const renderAndSend = useCallback(async (rev: number, onlyMe = false) => {
     const ed = editorRef.current;
     if (!ed || ed.rev !== rev || !room || !meshRef.current) return;
     if (isAdult && consentCount("export", String(rev)) < everyone) return;
     setFinalBusy(true);
     try {
-      await ensureFonts();
-      const front = renderFront(room.layout as Layout, ed, shots, aspect);
-      const strip = new Uint8Array(await (await canvasToBlob(front)).arrayBuffer());
-      let postcard: Uint8Array | undefined;
-      if (revealed) {
-        const back = renderBack(front.width, front.height, { dateLabel: ed.date || dateLabel, notes: backNotes(true) });
-        postcard = new Uint8Array(await (await canvasToBlob(renderPostcardSpread(front, back))).arrayBuffer());
-      }
-      const targets = others.map((o) => o.user_id);
+      const { strip, postcard } = await renderFiles(ed, room.layout as Layout);
+      const targets = onlyMe ? [] : others.map((o) => o.user_id);
+      setSaved(false);
       setFinal({ rev, withPostcard: Boolean(postcard), strip, postcard, delivered: 0, total: targets.length });
       const results = await Promise.allSettled(targets.map(async (u) => {
         await meshRef.current!.sendFileTo(u, `final:${rev}:strip`, strip, "image/png", { rev, postcard: Boolean(postcard) });
@@ -586,17 +627,33 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
     } finally {
       setFinalBusy(false);
     }
-  }, [room, isAdult, consentCount, everyone, shots, aspect, revealed, dateLabel, backNotes, others]);
+  }, [room, isAdult, consentCount, everyone, others, renderFiles]);
 
   const requestFinal = () => {
     if (!editor) return;
-    if (isHost) void renderAndSend(editor.rev);
+    const host = members.find((m) => m.seat === "host");
+    // Nobody to share with (they left or lost connection): make this person's copy right here.
+    const onlyMe = !isAdult && (openCount === 0 || (!isHost && !links[host?.user_id ?? ""]?.channelOpen));
+    if (isHost || onlyMe) void renderAndSend(editor.rev, onlyMe);
     else {
-      const host = members.find((m) => m.seat === "host");
       setFinalBusy(true);
       if (host) meshRef.current?.sendJsonTo(host.user_id, { t: "final-request", rev: editor.rev });
       setTimeout(() => setFinalBusy(false), 20000);
     }
+  };
+  const downloadNow = async () => {
+    if (!editor || !room) return;
+    setFinalBusy(true);
+    try {
+      const f = await renderFiles(editor, room.layout as Layout);
+      downloadBlob(new Blob([(f.postcard ?? f.strip) as BlobPart], { type: "image/png" }), f.postcard ? "klikilig-postcard.png" : "klikilig-strip.png");
+      if (f.postcard) downloadBlob(new Blob([f.strip as BlobPart], { type: "image/png" }), "klikilig-strip.png");
+    } finally { setFinalBusy(false); }
+  };
+  const startNewStrip = () => {
+    if (!confirm("Start a new strip? This clears the current one for everyone in the booth. Make sure everyone has saved their copy first.")) return;
+    meshRef.current?.sendJson({ t: "new-strip" });
+    setStrip((prev) => emptyStrip(prev.epoch + 1));
   };
 
   // ---------------------------------------------------------------- peer messages
@@ -610,6 +667,7 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
       if (myAgree) m.sendJsonTo(u, { t: "reveal-agree", agree: true });
       if (editorRef.current) m.sendJsonTo(u, { t: "editor", state: editorRef.current });
       if (fxLive) m.sendJsonTo(u, { t: "fx", fx: fxLive });
+      if (retake.rev > 0) m.sendJsonTo(u, { t: "retake", ...retake });
     };
     handlers.current.onMessage = (u, m) => {
       switch (m.t) {
@@ -620,6 +678,12 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
           break;
         }
         case "fx": setFxLive(normalizeEffects(m.fx)); break;
+        case "retake": {
+          const next = sanitizeRetake(m, targetShots);
+          if (next) setRetake((cur) => mergeRetake(cur, next));
+          break;
+        }
+        case "new-strip": if (members.find((x) => x.user_id === u)?.seat === "host") setStrip((prev) => emptyStrip(prev.epoch + 1)); break;
         case "acc": {
           const prev = othersAcc.current.get(u);
           othersAcc.current.set(u, { id: isAccessorySet(m.id) ? m.id : "none", target: sanitizePose(m.pose), shown: prev?.shown ?? null });
@@ -660,6 +724,7 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
       } else if (parts[0] === "final" && !isHost && sender?.seat === "host") {
         const rev = Number(parts[1]);
         setFinalBusy(false);
+        if (parts[2] === "strip") setSaved(false);
         setFinal((f) => {
           const base: FinalState = f && f.rev === rev ? f : { rev, withPostcard: Boolean(r.meta.postcard), delivered: 1, total: 1 };
           return parts[2] === "strip" ? { ...base, strip: r.bytes, withPostcard: Boolean(r.meta.postcard) || base.withPostcard } : { ...base, postcard: r.bytes };
@@ -687,7 +752,6 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
     meshRef.current?.setPublishAllowed(false);
     void rpc("withdraw_all_consent", { p_room: roomId }).then(() => { poke(); void refresh(); });
   };
-  const [saved, setSaved] = useState(false);
   const saveToStrips = async () => {
     if (!final?.strip || isAdult || !room) return;
     await stripsDb.save({ id: crypto.randomUUID(), title: room.title, createdAt: Date.now(), strip: new Blob([final.strip as BlobPart], { type: "image/png" }), postcard: final.postcard ? new Blob([final.postcard as BlobPart], { type: "image/png" }) : null });
@@ -704,8 +768,11 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
   if (state.status === "error" || !snap || !room) return <Centered><h1 className="text-3xl">We couldn’t load this booth</h1><button className="btn btn-primary mt-6" onClick={() => void refresh()}>Try again</button></Centered>;
   if (!me) return <Centered><h1 className="text-3xl">You’re no longer in this booth</h1><Link className="btn btn-primary mt-6" href="/dashboard">Go to my dashboard</Link></Centered>;
   if (room.status === "ended" || new Date(room.expires_at) <= new Date()) {
-    return <Centered><h1 className="text-3xl">This booth has ended</h1><p className="mt-2 text-ink-soft">{final?.strip ? "You can still download your copy below." : "Create a new room to take more photos."}</p>
-      {final?.strip && <button className="btn btn-secondary mt-4" onClick={() => downloadBlob(new Blob([final.strip as BlobPart], { type: "image/png" }), "klikilig-strip.png")}>Download photo strip</button>}
+    const canMake = !isAdult && allDone && editor !== null;
+    return <Centered><h1 className="text-3xl">This booth has ended</h1><p className="mt-2 text-ink-soft">{canMake || final?.strip ? "Your photos are still here. Download them before you close this page." : "Create a new room to take more photos."}</p>
+      {canMake
+        ? <button className="btn btn-secondary mt-4" disabled={finalBusy} onClick={() => void downloadNow()}>{finalBusy ? "Making your copy…" : revealed ? "Download strip and postcard" : "Download photo strip"}</button>
+        : final?.strip && <button className="btn btn-secondary mt-4" onClick={() => downloadBlob(new Blob([final.strip as BlobPart], { type: "image/png" }), "klikilig-strip.png")}>Download photo strip</button>}
       <Link className="btn btn-primary mt-4" href="/dashboard">Go to my dashboard</Link></Centered>;
   }
 
@@ -718,7 +785,7 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
   const captureConsentOk = !isAdult || (nextShot !== null && consentCount("capture", String(nextShot)) >= everyone);
   const canStart = isHost && allCams && allReady && allOpen && !activeRound && nextShot !== null && captureConsentOk;
   const phase: "waiting" | "connect" | "ready" | "shutter" | "edit" =
-    others.length === 0 ? "waiting" : allDone ? "edit" : !allCams || !allOpen ? "connect" : allReady ? "shutter" : "ready";
+    allDone ? "edit" : others.length === 0 ? "waiting" : !allCams || !allOpen ? "connect" : allReady ? "shutter" : "ready";
   const secondsLeft = countdownEnd ? Math.max(0, Math.ceil((countdownEnd - now) / 1000)) : null;
   const full = members.length >= maxMembers;
   const statusOf = (m: Member) => !online.has(m.user_id) ? "Offline" : ["disconnected", "checking"].includes(links[m.user_id]?.ice ?? "") ? "Reconnecting…" : usable(m) ? (m.ready ? "Ready" : "Connected") : "Camera off";
@@ -869,6 +936,20 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
             {flash && <div className="pointer-events-none absolute inset-0 bg-white/80" aria-hidden />}
           </div>
 
+          {retakeTarget !== null && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-cherry/40 bg-blush p-3 text-sm" role="status">
+              <p><strong>Retaking photo {retakeTarget + 1}</strong>{retake.author !== myPos && ` · ${nameOf(members.find((m) => m.position === retake.author))} asked`}. The current one stays until the new one is done.</p>
+              <button className="btn btn-secondary !min-h-11 !px-3 text-sm" disabled={!!activeRound} onClick={() => askRetake(null)}>Cancel retake</button>
+            </div>
+          )}
+          {changedGroup && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-cherry/40 bg-blush p-3 text-sm" role="status">
+              {phase === "edit"
+                ? <p><strong>{members.length < shotPeople ? "Someone left, but your strip is safe." : "Someone new joined. Your strip is safe."}</strong> You can still decorate it and download it below.</p>
+                : <p><strong>The group changed.</strong> {others.length === 0 ? "Your photos are kept here in case they come back." : "Your next photo starts a new strip with everyone who’s here now."}</p>}
+              {phase === "edit" && isHost && others.length > 0 && <button className="btn btn-secondary !min-h-11 !px-3 text-sm" onClick={startNewStrip}>Start a new strip</button>}
+            </div>
+          )}
           {phase !== "edit" && (
             <>
               <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
@@ -934,11 +1015,11 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
             <section aria-labelledby="edit-title" className="mt-5 space-y-6">
               <h2 id="edit-title" className="text-3xl">Your strip</h2>
               <StripEditor layout={room.layout as Layout} aspect={aspect} editor={editor} shots={shots} onChange={changeEditor} onUndo={undo} canUndo={undoDepth > 0}
-                onRetake={(i) => { setRetakeTarget(i); window.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" }); }} onFront={setFrontCanvas} />
+                onRetake={askRetake} canRetake={!changedGroup} onFront={setFrontCanvas} />
 
               <section aria-labelledby="notes-title" className="rounded-3xl bg-ivory p-4 sm:p-6">
                 <h2 id="notes-title" className="text-3xl">Secret notes</h2>
-                {!revealed ? (
+                {!revealed && others.length === 0 ? <p className="mt-2 text-ink-soft">Notes are shared when everyone turns the postcard over, and nobody else is here now. You can still download your strip below.</p> : !revealed ? (
                   <>
                     <label htmlFor="note" className="mt-3 block font-[family-name:var(--font-hand)] text-2xl text-cherry">If you were here right now, I’d…</label>
                     <textarea id="note" rows={3} className="field mt-2 font-[family-name:var(--font-hand)] text-2xl" value={draft} disabled={done(myNote)}
@@ -975,7 +1056,7 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
                   <div className="mt-4">
                     <PostcardFlip3D front={frontCanvas} back={backCanvas} flipped={revealed && showBack} hearts={revealed} tilt
                       className="mx-auto max-h-[70dvh] w-full max-w-xl"
-                      description={revealed && showBack ? `Postcard back with everyone’s notes: ${others.map((o) => `${nameOf(o)}: ${notesIn[o.user_id] ?? "kept secret"}`).join("; ")}.` : "Postcard front: your photo strip."} />
+                      description={revealed && showBack ? `Postcard back with everyone’s notes: ${backNotes(true).map((n) => `${n.name}: ${n.note ?? "kept secret"}`).join("; ")}.` : "Postcard front: your photo strip."} />
                     {revealed && <button className="btn btn-secondary mx-auto mt-2 flex" onClick={() => setShowBack((b) => !b)}>{showBack ? "Show the front" : "Show the back"}</button>}
                   </div>
                 )}
@@ -994,15 +1075,15 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
                 {(!final || final.rev !== editor.rev || (revealed && !final.withPostcard)) ? (
                   <>
                     {final && final.rev !== editor.rev && <p className="mt-2 text-sm text-ink-soft">You changed the strip since your last copies — make new ones.</p>}
-                    <button className="btn btn-primary mt-3 w-full" onClick={requestFinal} disabled={finalBusy || openCount === 0 || !exportApproved} aria-busy={finalBusy}>
-                      {finalBusy ? "Making your copies…" : revealed ? "Make our copies (strip + postcard)" : "Make our copies"}
+                    <button className="btn btn-primary mt-3 w-full" onClick={requestFinal} disabled={finalBusy || (isAdult && openCount === 0) || !exportApproved} aria-busy={finalBusy}>
+                      {finalBusy ? "Making your copies…" : `Make ${others.length ? "our copies" : "my copy"}${revealed ? " (strip + postcard)" : ""}`}
                     </button>
-                    {!revealed && <p className="mt-2 text-sm text-ink-soft">Tip: turn the postcard over first to include the back.</p>}
+                    {!revealed && others.length > 0 && <p className="mt-2 text-sm text-ink-soft">Tip: turn the postcard over first to include the back.</p>}
                   </>
                 ) : (
                   <>
                     <p className="mt-2 font-semibold" role="status">
-                      {isHost ? (final.delivered >= final.total ? `✓ Copies ready — identical files sent to all ${final.total + 1} of you.` : `Sending copies… ${final.delivered} of ${final.total}`) : "✓ Your copy is ready — the same file everyone gets."}
+                      {final.total === 0 ? "✓ Your copy is ready." : isHost ? (final.delivered >= final.total ? `✓ Copies ready — identical files sent to all ${final.total + 1} of you.` : `Sending copies… ${final.delivered} of ${final.total}`) : "✓ Your copy is ready — the same file everyone gets."}
                     </p>
                     {final.error && <p className="error-text mt-1">{final.error} <button className="underline" onClick={requestFinal}>Send again</button></p>}
                     <div className="mt-3 grid gap-2 sm:grid-cols-3">
@@ -1033,11 +1114,10 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
               {Array.from({ length: targetShots }, (_, i) => (
                 <li key={i} className={`relative overflow-hidden rounded-xl border-2 ${nextShot === i && phase !== "edit" ? "border-cherry" : "border-ivory"} bg-ivory`}>
                   {shots[i] ? <ShotPreview canvas={shots[i]!} /> : <div className="grid h-14 place-items-center text-sm text-ink-soft">{nextShot === i ? "Next photo" : `Photo ${i + 1}`}</div>}
-                  {shots[i] && phase !== "edit" && <button className="absolute bottom-1 right-1 rounded-full bg-ivory/90 px-3 py-1 text-xs font-semibold" onClick={() => setRetakeTarget(i)}>Retake</button>}
+                  {shots[i] && phase !== "edit" && !changedGroup && <button className="absolute bottom-1 right-1 rounded-full bg-ivory/90 px-3 py-1 text-xs font-semibold" disabled={!!activeRound} onClick={() => askRetake(i)}>Retake</button>}
                 </li>
               ))}
             </ol>
-            {retakeTarget !== null && <p className="mt-2 text-sm">Retaking photo {retakeTarget + 1}. The current one stays until the new one is done. <button className="underline" onClick={() => setRetakeTarget(null)}>Cancel</button></p>}
           </details>
           <section aria-labelledby="people-title" className="rounded-3xl bg-ivory p-4">
             <h2 id="people-title" className="font-serif text-xl">In this booth <span className="text-sm text-ink-soft">{members.length}/{maxMembers}</span></h2>
