@@ -29,14 +29,14 @@ export function LandingHero() {
     <section className="mx-auto grid w-full max-w-6xl items-center gap-6 px-4 pb-16 pt-4 sm:px-6 md:grid-cols-[1.05fr_1fr] md:gap-10 md:pt-14">
       <div>
         <p className="mb-4 inline-flex items-center gap-2 rounded-full border border-rose bg-ivory px-3 py-1 text-sm text-ink-soft">
-          <span aria-hidden>✉︎</span> A private photo booth for two
+          A private photo booth for 2 to 5
         </p>
         <h1 className="text-[clamp(2.6rem,8vw,4.6rem)] leading-[1.04] text-burgundy">
           Klikilig<span className="sr-only"> — </span>
           <span className="mt-2 block text-[0.62em] text-cherry">Magkalayo man, isang klik lang.</span>
         </h1>
         <p className="mt-5 max-w-md text-lg text-ink-soft">
-          Two people in different places take photos together, then keep the same photo strip.
+          Up to 5 people in different places take photos together, then keep the same photo strip.
         </p>
         <div className="mt-7 flex flex-col gap-3 sm:flex-row">
           <Link href="/create" className="btn btn-primary text-lg">Create a room</Link>

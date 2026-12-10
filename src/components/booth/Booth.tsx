@@ -12,7 +12,7 @@ import {
   buildGroup, canvasToBlob, captureTile, defaultEditor, ensureFonts, groupRows, renderBack, renderFront, renderPostcardSpread,
   sanitizeEditor, shotAspect, type EditorState, type Layout,
 } from "@/lib/booth/compose";
-import { normalizeEffects, startLiveEffects, type EffectsState } from "@/lib/booth/effects";
+import { anyEffect, normalizeEffects, startLiveEffects, type EffectsState } from "@/lib/booth/effects";
 import { MeshSession, type LinkState, type SignalMsg } from "@/lib/booth/peer";
 import type { Received } from "@/lib/booth/transfer";
 import { friendlyError } from "@/lib/errors";
@@ -20,15 +20,19 @@ import { getFilter } from "@/lib/filters";
 import { clampGraphemes, countGraphemes, NOTE_LIMIT } from "@/lib/graphemes";
 import { downloadBlob, stripsDb } from "@/lib/strips-db";
 import { getBrowserSupabase } from "@/lib/supabase/client";
+import { Avatar } from "@/components/Avatar";
+import { Camera, Envelope, Mic, Switch } from "@/components/Shapes";
 import { CameraTile } from "./CameraTile";
 import { InviteSheet } from "./InviteSheet";
 import { StripEditor } from "./StripEditor";
-import { EffectsPanel, FilterTray } from "./Trays";
+import { AccessoryTray, EffectsPanel, FilterTray } from "./Trays";
+import { drawAccessory, isAccessorySet } from "@/lib/booth/accessories";
+import { detectPose, lerpPose, loadFaceTracker, sanitizePose, type FacePose } from "@/lib/booth/face";
 import { CAMERA_ERROR_TEXT, useCamera } from "./useCamera";
 import { useRoomSnapshot, type Member, type Round } from "./useRoomSnapshot";
 
 const PROMPTS_PAIR = ["Look toward the middle", "Make your partner laugh", "Half-heart — line it up!", "Your best ‘miss you’ face", "Both point at each other", "Pretend you’re sharing a secret"];
-const PROMPTS_GROUP = ["Everyone wave!", "Group hug pose 🤗", "Peace signs ✌️", "Silly faces!", "Point at someone", "Your best ‘miss you’ face", "Act surprised 😮", "Hearts with your hands 🫶"];
+const PROMPTS_GROUP = ["Everyone wave!", "Group hug pose", "Peace signs", "Silly faces!", "Point at someone", "Your best ‘miss you’ face", "Act surprised!", "Hearts with your hands"];
 const NOTE_STATUSES = ["writing", "sealed", "skipped", "none"] as const;
 type NoteStatus = (typeof NOTE_STATUSES)[number];
 type FinalState = { rev: number; withPostcard: boolean; strip?: Uint8Array; postcard?: Uint8Array; delivered: number; total: number; error?: string };
@@ -76,12 +80,12 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
     if (m.user_id === userId) return "You";
     return snap?.names[m.user_id] || (m.seat === "host" ? "Host" : `Guest ${m.position}`);
   }, [snap?.names, userId]);
-  const avatarOf = (m: Member) => snap?.avatars[m.user_id] || "♡";
+  const avatarOf = (m: Member, size = 24) => <Avatar name={nameOf(m) === "You" ? snap?.names[m.user_id] : nameOf(m)} color={snap?.avatars[m.user_id]} size={size} />;
 
   const [error, setError] = useState<string | null>(null);
   const [inviteOpen, setInviteOpen] = useState(search.get("invite") === "1");
   const [menuOpen, setMenuOpen] = useState(false);
-  const [tab, setTab] = useState<"filters" | "effects">("filters");
+  const [tab, setTab] = useState<"filters" | "effects" | "face">("filters");
 
   // ---------------------------------------------------------------- realtime + mesh
   const meshRef = useRef<MeshSession | null>(null);
@@ -243,7 +247,7 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
   }, [fxLive, roomFx]);
 
   const overlayRef = useRef<HTMLCanvasElement>(null);
-  const anyFxOn = fx.heart.on || fx.floating.on || fx.starlight.on;
+  const anyFxOn = anyEffect(fx, false);
   useEffect(() => {
     const c = overlayRef.current;
     if (!c || !anyFxOn) return;
@@ -277,6 +281,57 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
   const [localVideoEl, setLocalVideoEl] = useState<HTMLVideoElement | null>(null);
   const onLocalVideo = useCallback((v: HTMLVideoElement | null) => { localVideoRef.current = v; setLocalVideoEl(v); }, []);
 
+  const facingRef = useRef(camera.facing);
+  useEffect(() => { facingRef.current = camera.facing; }, [camera.facing]);
+  // ---------------------------------------------------------------- face accessories (each person picks their own)
+  const [myAcc, setMyAcc] = useState<string>("none");
+  const myAccRef = useRef<string>("none");
+  const myPose = useRef<FacePose | null>(null);
+  const [faceStatus, setFaceStatus] = useState<"idle" | "loading" | "ready" | "error" | "noface">("idle");
+  const othersAcc = useRef(new Map<string, { id: string; target: FacePose | null; shown: FacePose | null }>());
+  useEffect(() => {
+    const saved = localStorage.getItem("kl_accessory");
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- restore a device-local preference
+    if (isAccessorySet(saved)) setMyAcc(saved);
+  }, []);
+  useEffect(() => { myAccRef.current = myAcc; localStorage.setItem("kl_accessory", myAcc); }, [myAcc]);
+  useEffect(() => {
+    if (myAcc === "none" || !localVideoEl) { myPose.current = null; return; }
+    let stop = false;
+    let timer = 0;
+    let lastSent = 0;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- tracker lifecycle
+    setFaceStatus("loading");
+    loadFaceTracker().then((lm) => {
+      if (stop) return;
+      setFaceStatus("ready");
+      const tick = () => {
+        if (stop) return;
+        try {
+          const p = detectPose(lm, localVideoEl, facingRef.current === "user");
+          myPose.current = p;
+          setFaceStatus((s) => (p ? (s === "noface" ? "ready" : s) : "noface"));
+          const now = performance.now();
+          if (now - lastSent > 100) { lastSent = now; meshRef.current?.sendJson({ t: "acc", id: myAccRef.current, pose: p }); }
+        } catch { /* a dropped frame is fine */ }
+        timer = window.setTimeout(tick, 66);
+      };
+      tick();
+    }).catch(() => { if (!stop) setFaceStatus("error"); });
+    return () => { stop = true; clearTimeout(timer); meshRef.current?.sendJson({ t: "acc", id: "none", pose: null }); };
+  }, [myAcc, localVideoEl]);
+  const myShown = useRef<FacePose | null>(null);
+  const myAccessory = useCallback(() => {
+    myShown.current = lerpPose(myShown.current, myPose.current, 0.5);
+    return { id: myAccRef.current, pose: myShown.current };
+  }, []);
+  const accessoryOf = useCallback((u: string) => () => {
+    const a = othersAcc.current.get(u);
+    if (!a || a.id === "none") return null;
+    a.shown = lerpPose(a.shown, a.target, 0.35);
+    return { id: a.id, pose: a.shown };
+  }, []);
+
   const membersRef = useRef(members);
   useEffect(() => { membersRef.current = members; }, [members]);
   const roundsRef = useRef(new Map<string, Round>());
@@ -289,8 +344,6 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
   const finishedRef = useRef(new Set<string>());
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const captureCancelled = useRef(false);
-  const facingRef = useRef(camera.facing);
-  useEffect(() => { facingRef.current = camera.facing; }, [camera.facing]);
   const [shots, setShots] = useState<(HTMLCanvasElement | null)[]>([]);
   const [shotPeople, setShotPeople] = useState(2);
   const [retakeTarget, setRetakeTarget] = useState<number | null>(null);
@@ -361,6 +414,7 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
     const fr = r.frozen;
     const f = fr.match_filters ? { filter_id: fr.shared_filter_id, strength: fr.shared_strength } : fr.members?.[String(myPos)] ?? { filter_id: "original", strength: 100 };
     const tile = captureTile(v, facingRef.current === "user", f.filter_id, f.strength, (Number(fr.seed) || 1) + myPos * 7919);
+    if (myAccRef.current !== "none" && myPose.current) drawAccessory(tile.getContext("2d")!, myAccRef.current, myPose.current, tile.width, tile.height);
     try {
       const blob = await canvasToBlob(tile, "image/jpeg", 0.92);
       const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -550,6 +604,7 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
     handlers.current.onChannelOpen = (u) => {
       const m = meshRef.current;
       if (!m) return;
+      if (myAccRef.current !== "none") m.sendJsonTo(u, { t: "acc", id: myAccRef.current, pose: myPose.current });
       m.sendJsonTo(u, { t: "cam", on: camera.status === "on" && publishAllowed, facing: camera.facing });
       m.sendJsonTo(u, { t: "note-status", status: myNote });
       if (myAgree) m.sendJsonTo(u, { t: "reveal-agree", agree: true });
@@ -565,6 +620,11 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
           break;
         }
         case "fx": setFxLive(normalizeEffects(m.fx)); break;
+        case "acc": {
+          const prev = othersAcc.current.get(u);
+          othersAcc.current.set(u, { id: isAccessorySet(m.id) ? m.id : "none", target: sanitizePose(m.pose), shown: prev?.shown ?? null });
+          break;
+        }
         case "editor": {
           const st = sanitizeEditor(m.state);
           const cur = editorRef.current;
@@ -682,15 +742,15 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
     if (!m) {
       return (
         <CameraTile key={key} stream={null} mirror={false} filterId="original" strength={0} label="Open seat"
-          placeholder={<><span className="text-3xl" aria-hidden>💌</span><p className="text-sm">{isGroup ? "Room for one more" : "Waiting for your partner"}</p>
+          placeholder={<><Envelope className="h-8 w-8" /><p className="text-sm">{isGroup ? "Room for one more" : "Waiting for your partner"}</p>
             {isHost && <button className="btn btn-primary !min-h-10 text-sm" onClick={() => setInviteOpen(true)}>Invite</button>}</>} />
       );
     }
     const f = effFilter(m);
-    const label = `${avatarOf(m)} ${nameOf(m)}${m.seat === "host" ? " · host" : ""}`;
+    const label = `${nameOf(m)}${m.seat === "host" ? " · host" : ""}`;
     if (m.user_id === userId) {
       return (
-        <CameraTile key={key} stream={myCamOn ? camera.stream : null} mirror={camera.facing === "user"} filterId={f.id} strength={f.strength}
+        <CameraTile key={key} stream={myCamOn ? camera.stream : null} mirror={camera.facing === "user"} filterId={f.id} strength={f.strength} accessory={myAccessory}
           label={label} badge={badge} onVideo={onLocalVideo}
           placeholder={camera.status === "error" && camera.error ? (
             <>
@@ -705,7 +765,7 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
             </>
           ) : (
             <>
-              <span className="text-3xl" aria-hidden>📷</span>
+              <Camera className="h-8 w-8" />
               <button className="btn btn-primary !min-h-10 text-sm" onClick={() => void camera.start()} disabled={camera.status === "starting"}>
                 {camera.status === "starting" ? "Starting…" : "Enable my camera"}
               </button>
@@ -716,9 +776,9 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
     }
     const st = statusOf(m);
     return (
-      <CameraTile key={key} stream={usable(m) ? streams[m.user_id] ?? null : null} muted={false} mirror={cams[m.user_id]?.facing === "user"} filterId={f.id} strength={f.strength}
+      <CameraTile key={key} stream={usable(m) ? streams[m.user_id] ?? null : null} muted={false} mirror={cams[m.user_id]?.facing === "user"} filterId={f.id} strength={f.strength} accessory={accessoryOf(m.user_id)}
         label={label} badge={badge}
-        placeholder={<><span className="text-3xl" aria-hidden>{avatarOf(m)}</span><p className="text-sm">{st}</p>
+        placeholder={<>{avatarOf(m, 56)}<p className="text-sm">{st}</p>
           {st === "Camera off" && <p className="text-xs opacity-80">Their camera is off.</p>}
           {st === "Offline" && <p className="text-xs opacity-80">They’ll reconnect when they open the booth.</p>}</>} />
     );
@@ -751,7 +811,7 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
     return (
       <div className="grid gap-2">
         <button className="btn btn-primary h-16 w-full text-xl" disabled={!canStart} onClick={() => void act("schedule_capture", { p_room: roomId, p_shot_index: nextShot })}>
-          📸 Start countdown {retakeTarget !== null ? `(retake photo ${retakeTarget + 1})` : ""}
+          <Camera className="h-6 w-6" /> Start countdown {retakeTarget !== null ? `(retake photo ${retakeTarget + 1})` : ""}
         </button>
         <button className="btn-ghost rounded-full text-sm" onClick={() => void act("set_ready", { p_room: roomId, p_ready: false })}>I’m not ready</button>
       </div>
@@ -783,7 +843,8 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
       <main id="main" className="mx-auto grid max-w-7xl gap-5 px-3 sm:px-6 lg:grid-cols-[minmax(0,1fr)_340px]">
         <section aria-label="Cameras" className="min-w-0">
           {/* Positions are fixed: everyone sees the same order, and exports use it too. */}
-          <div className="relative overflow-hidden rounded-2xl border-4 border-ivory bg-blush shadow-xl sm:rounded-3xl">
+          <div className="relative mx-auto overflow-hidden rounded-2xl border-4 border-ivory bg-blush shadow-xl sm:rounded-3xl lg:max-w-[var(--stage-max)]"
+            style={{ "--stage-max": `calc((100dvh - 13rem) * ${(perRow * 3) / (rowsOfTiles.length * 4)})` } as React.CSSProperties}>
             {rowsOfTiles.map((row, ri) => (
               <div key={ri} className="flex justify-center">
                 {row.map((m, i) => <div key={m?.user_id ?? `open-${ri}-${i}`} style={{ width: `${100 / perRow}%` }} className="border-ivory/70 [&:not(:last-child)]:border-r">{tileFor(m, m?.user_id ?? `open-${ri}-${i}`)}</div>)}
@@ -811,9 +872,9 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
           {phase !== "edit" && (
             <>
               <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
-                {myCamOn && camera.micAvailable && <button className="btn btn-secondary !min-h-11 !px-3" onClick={camera.toggleMic} aria-pressed={camera.micOn}>{camera.micOn ? "🎙️ Mute" : "🔇 Unmute voice"}</button>}
+                {myCamOn && camera.micAvailable && <button className="btn btn-secondary !min-h-11 !px-3" onClick={camera.toggleMic} aria-pressed={camera.micOn}>{camera.micOn ? <><Mic className="h-5 w-5" /> Mute</> : <><Mic off className="h-5 w-5" /> Unmute voice</>}</button>}
                 {myCamOn && !camera.micAvailable && <span className="text-ink-soft">No microphone — video only</span>}
-                {myCamOn && <button className="btn btn-secondary !min-h-11 !px-3" onClick={camera.switchCamera} aria-label="Switch camera">🔄 Switch</button>}
+                {myCamOn && <button className="btn btn-secondary !min-h-11 !px-3" onClick={camera.switchCamera} aria-label="Switch camera"><Switch className="h-5 w-5" /> Switch</button>}
                 {myCamOn && !isAdult && <button className="btn btn-ghost !min-h-11 rounded-full" onClick={camera.stop}>Turn camera off</button>}
                 {visible.length === 2 && <label className="ml-auto flex items-center gap-2"><input type="checkbox" className="h-4 w-4 accent-cherry" checked={guide} onChange={(e) => setGuide(e.target.checked)} />Pose guide</label>}
                 {isHost && (
@@ -834,7 +895,7 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
                   </label>
                 )}
               </div>
-              {phase !== "waiting" && <p className="mt-2 text-center font-[family-name:var(--font-hand)] text-2xl text-cherry">{prompts[promptIdx % prompts.length]}</p>}
+              {phase !== "waiting" && <p className="mt-2 text-center font-[family-name:var(--font-hand)] text-2xl text-cherry lg:hidden">{prompts[promptIdx % prompts.length]}</p>}
               {lastRound?.status === "failed" && !activeRound && <Notice tone="error">That shot didn’t come through (a device may have gone to the background or disconnected). Everyone tap Ready to try again — your earlier photos are safe.</Notice>}
 
               {isAdult && (
@@ -853,14 +914,17 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
                 <div role="tablist" aria-label="Photo style" className="mb-3 flex gap-2">
                   <button role="tab" aria-selected={tab === "filters"} className={`rounded-full px-4 py-2 text-sm font-semibold ${tab === "filters" ? "bg-burgundy text-cream" : "bg-white"}`} onClick={() => setTab("filters")}>Filters</button>
                   <button role="tab" aria-selected={tab === "effects"} className={`rounded-full px-4 py-2 text-sm font-semibold ${tab === "effects" ? "bg-burgundy text-cream" : "bg-white"}`} onClick={() => setTab("effects")}>3D Effects</button>
+                  <button role="tab" aria-selected={tab === "face"} className={`rounded-full px-4 py-2 text-sm font-semibold ${tab === "face" ? "bg-burgundy text-cream" : "bg-white"}`} onClick={() => setTab("face")}>Ears &amp; Hats</button>
                 </div>
                 {tab === "filters" ? (
                   <FilterTray filterId={mine.id} strength={mine.strength} match={match} disabled={!!activeRound}
                     onFilter={(id) => setFilter(id, mine.strength, true)} onStrength={(v) => setFilter(mine.id, v, false)} onStrengthCommit={(v) => setFilter(mine.id, v, true)}
                     onMatch={setMatch} video={localVideoEl} mirror={camera.facing === "user"}
                     partnerFilterName={others.length === 1 ? getFilter(effFilter(others[0]).id).name : undefined} />
-                ) : (
+                ) : tab === "effects" ? (
                   <EffectsPanel fx={fx} disabled={!!activeRound} onChange={changeFx} onCommit={commitFx} />
+                ) : (
+                  <AccessoryTray value={myAcc} onChange={setMyAcc} status={myAcc === "none" ? "idle" : faceStatus} disabled={!!activeRound} />
                 )}
               </div>
             </>
@@ -888,14 +952,14 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
                         !myAgree && <button className="btn btn-secondary" onClick={() => { seal(null); sendStatus(draft.trim() ? "writing" : "none"); }}>Edit my note</button>
                       ) : (
                         <>
-                          <button className="btn btn-primary" disabled={!draft.trim()} onClick={() => { seal(draft.trim()); sendStatus("sealed"); }}>Seal my note 💌</button>
+                          <button className="btn btn-primary" disabled={!draft.trim()} onClick={() => { seal(draft.trim()); sendStatus("sealed"); }}><Envelope className="h-5 w-5" /> Seal my note</button>
                           <button className="btn btn-secondary" onClick={() => { seal(null); sendStatus("skipped"); }}>Skip</button>
                         </>
                       )}
                     </div>
                     <ul className="mt-3 grid gap-1 text-sm" role="status">
                       <li>You: <strong>{noteLabel(myNote)}</strong></li>
-                      {others.map((o) => <li key={o.user_id}>{avatarOf(o)} {nameOf(o)}: <strong>{noteLabel(noteStatus[o.user_id])}</strong>{agrees.has(o.user_id) && " · ready to turn it over"}</li>)}
+                      {others.map((o) => <li key={o.user_id} className="flex items-center gap-2">{avatarOf(o, 22)} {nameOf(o)}: <strong>{noteLabel(noteStatus[o.user_id])}</strong>{agrees.has(o.user_id) && " · ready to turn it over"}</li>)}
                     </ul>
                     {done(myNote) && othersDone && (
                       <div className="mt-4">
@@ -954,7 +1018,13 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
           )}
         </section>
 
-        <aside aria-label="Photo strip progress" className="space-y-4 lg:sticky lg:top-4 lg:self-start">
+        <aside aria-label="Photo strip progress" className="space-y-4 lg:sticky lg:top-4 lg:max-h-[calc(100dvh-2rem)] lg:self-start lg:overflow-y-auto">
+          {primary && (
+            <div className="hidden rounded-3xl border-2 border-cherry/30 bg-ivory p-4 shadow-md lg:block">
+              {phase !== "waiting" && phase !== "edit" && <p className="mb-3 text-center font-[family-name:var(--font-hand)] text-2xl leading-tight text-cherry">{prompts[promptIdx % prompts.length]}</p>}
+              {primary}
+            </div>
+          )}
           <details className="rounded-3xl bg-blush p-4" open>
             <summary className="cursor-pointer list-none font-semibold">
               <span className="font-serif text-xl">Your strip</span> <span className="ml-2 text-sm text-ink-soft">{doneCount} of {targetShots} photos</span>
@@ -962,7 +1032,7 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
             <ol className="mt-3 grid gap-2">
               {Array.from({ length: targetShots }, (_, i) => (
                 <li key={i} className={`relative overflow-hidden rounded-xl border-2 ${nextShot === i && phase !== "edit" ? "border-cherry" : "border-ivory"} bg-ivory`}>
-                  {shots[i] ? <ShotPreview canvas={shots[i]!} /> : <div className="grid aspect-[3/2] place-items-center text-sm text-ink-soft">{nextShot === i ? "Next photo" : `Photo ${i + 1}`}</div>}
+                  {shots[i] ? <ShotPreview canvas={shots[i]!} /> : <div className="grid h-14 place-items-center text-sm text-ink-soft">{nextShot === i ? "Next photo" : `Photo ${i + 1}`}</div>}
                   {shots[i] && phase !== "edit" && <button className="absolute bottom-1 right-1 rounded-full bg-ivory/90 px-3 py-1 text-xs font-semibold" onClick={() => setRetakeTarget(i)}>Retake</button>}
                 </li>
               ))}
@@ -974,7 +1044,7 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
             <ul className="mt-2 grid gap-1 text-sm">
               {members.map((m) => (
                 <li key={m.user_id} className="flex items-center gap-2">
-                  <span className="text-lg" aria-hidden>{avatarOf(m)}</span>
+                  {avatarOf(m, 28)}
                   <span className="flex-1 truncate">{nameOf(m)}{m.seat === "host" && <span className="text-ink-soft"> · host</span>}</span>
                   <span className={`text-xs ${m.ready ? "font-semibold text-cherry" : "text-ink-soft"}`}>{m.user_id === userId ? (m.ready ? "Ready" : "You") : statusOf(m)}</span>
                 </li>
@@ -986,8 +1056,8 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
       </main>
 
       {primary && (
-        <div className="fixed inset-x-0 bottom-0 z-20 border-t border-rose bg-cream/95 px-3 pb-[max(.75rem,env(safe-area-inset-bottom))] pt-3 backdrop-blur lg:static lg:mx-auto lg:mt-4 lg:max-w-7xl lg:border-0 lg:bg-transparent lg:px-6">
-          <div className="mx-auto max-w-xl lg:mx-0 lg:max-w-[calc(100%-360px)]">{primary}</div>
+        <div className="fixed inset-x-0 bottom-0 z-20 border-t border-rose bg-cream/95 px-3 pb-[max(.75rem,env(safe-area-inset-bottom))] pt-3 shadow-[0_-8px_24px_rgba(67,24,32,.08)] backdrop-blur lg:hidden">
+          <div className="mx-auto max-w-xl">{primary}</div>
         </div>
       )}
 
@@ -1015,7 +1085,7 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
               <ul className="mt-2 grid gap-2">
                 {others.map((o) => (
                   <li key={o.user_id} className="flex items-center justify-between gap-2 text-sm">
-                    <span>{avatarOf(o)} {nameOf(o)}</span>
+                    <span className="flex items-center gap-2">{avatarOf(o, 24)} {nameOf(o)}</span>
                     <button className="btn btn-secondary !min-h-10 !px-3 text-sm" onClick={async () => { if (confirm(`Remove ${nameOf(o)} from this booth? They can rejoin with the link unless you block them.`)) await act("remove_member", { p_room: roomId, p_user: o.user_id }); }}>Remove</button>
                   </li>
                 ))}

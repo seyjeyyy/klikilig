@@ -1,5 +1,6 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ACCESSORIES, ACCESSORY_GROUPS, DEMO_POSE, drawAccessory, clearGroup, parseAccessories, toggleAccessory, type AccessoryGroup, type AccessoryId } from "@/lib/booth/accessories";
 import { drawCover } from "@/lib/booth/compose";
 import type { EffectsState } from "@/lib/booth/effects";
 import { applyFilter, COLLECTIONS, FILTERS } from "@/lib/filters";
@@ -112,7 +113,13 @@ export function EffectsPanel({ fx, disabled, onChange, onCommit }: EffectsProps)
   const rows = useMemo(() => [
     { key: "heart" as const, name: "Shared Heart", desc: "One open 3D heart across the middle. Drag it on the preview to line up your hands." },
     { key: "floating" as const, name: "Floating Hearts", desc: "Soft hearts around the edges, away from your faces." },
-    { key: "starlight" as const, name: "Starlight", desc: "Subtle gold stars around the pair." },
+    { key: "starlight" as const, name: "Starlight", desc: "Subtle gold stars around everyone." },
+    { key: "butterflies" as const, name: "Butterflies", desc: "Fluttering butterflies along the edges." },
+    { key: "petals" as const, name: "Sakura Petals", desc: "Pink petals drifting down the frame." },
+    { key: "snow" as const, name: "Snowfall", desc: "Soft snow for a Pasko mood." },
+    { key: "bubbles" as const, name: "Bubbles", desc: "Glassy bubbles rising at the sides." },
+    { key: "confetti" as const, name: "Confetti", desc: "Party confetti raining down." },
+    { key: "glitter" as const, name: "Glitter", desc: "Tiny twinkles all over, like a sparkle filter." },
   ], []);
   const set = (next: EffectsState) => { onChange(next); onCommit(next); };
   return (
@@ -145,4 +152,65 @@ export function EffectsPanel({ fx, disabled, onChange, onCommit }: EffectsProps)
       })}
     </ul>
   );
+}
+
+export function AccessoryTray({ value, onChange, status, disabled }: { value: string; onChange: (set: string) => void; status: "idle" | "loading" | "ready" | "error" | "noface"; disabled?: boolean }) {
+  const worn = parseAccessories(value);
+  const info = (id: string) => ACCESSORIES.find((a) => a.id === id);
+  const [group, setGroup] = useState<AccessoryGroup>((info(worn[0] ?? "")?.group as AccessoryGroup | "" | undefined) || "Animals");
+  const countIn = (g: string) => worn.filter((id) => info(id)?.group === g).length;
+  return (
+    <div>
+      <div className="mb-2 flex flex-wrap gap-1.5" role="tablist" aria-label="Accessory type">
+        {ACCESSORY_GROUPS.map((g) => (
+          <button key={g} type="button" role="tab" aria-selected={group === g} onClick={() => setGroup(g)}
+            className={`rounded-full px-3 py-1 text-xs font-semibold transition ${group === g ? "bg-cherry text-white" : "bg-white/70 text-ink hover:bg-white"}`}>
+            {g}{countIn(g) > 0 && <span className={`ml-1.5 inline-grid h-4 min-w-4 place-items-center rounded-full px-1 text-[10px] ${group === g ? "bg-white text-cherry" : "bg-cherry text-white"}`}>{countIn(g)}</span>}
+          </button>
+        ))}
+      </div>
+      <ul className="grid grid-cols-4 gap-2 sm:grid-cols-6">
+        {ACCESSORIES.filter((a) => a.id === "none" || a.group === group).map((a) => (
+          <li key={a.id}>
+            <button type="button" disabled={disabled} aria-pressed={a.id === "none" ? countIn(group) === 0 : worn.includes(a.id)} onClick={() => onChange(a.id === "none" ? clearGroup(value, group) : toggleAccessory(value, a.id))}
+              className={`relative flex w-full flex-col items-center gap-1 rounded-2xl border-2 p-1.5 text-xs font-semibold transition ${(a.id === "none" ? countIn(group) === 0 : worn.includes(a.id)) ? "border-cherry bg-white" : "border-transparent bg-white/60 hover:border-rose"}`}>
+              {a.id !== "none" && worn.includes(a.id) && <span className="absolute right-1 top-1 grid h-5 w-5 place-items-center rounded-full bg-cherry text-white" aria-hidden><svg viewBox="0 0 12 12" className="h-3 w-3"><path d="M2.5 6.2 5 8.5l4.5-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg></span>}
+              <AccessoryThumb id={a.id} />
+              {a.name}
+            </button>
+          </li>
+        ))}
+      </ul>
+      <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+        {worn.length ? <>
+          <span className="font-semibold text-ink">Wearing:</span>
+          {worn.map((id) => <button key={id} type="button" disabled={disabled} onClick={() => onChange(toggleAccessory(value, id))} className="rounded-full bg-white px-2.5 py-1 font-semibold text-ink hover:bg-blush" aria-label={`Remove ${info(id)?.name}`}>{info(id)?.name} <span aria-hidden>×</span></button>)}
+          <button type="button" disabled={disabled} onClick={() => onChange("none")} className="ml-1 font-semibold text-cherry underline">Clear all</button>
+        </> : <span className="text-ink-soft">Tap several to mix them — like a cap, shades and a mustache.</span>}
+      </div>
+      <p className="mt-2 text-xs text-ink-soft" role="status">
+        {status === "loading" ? "Starting face tracking…" : status === "error" ? "Face tracking couldn’t start on this device." : status === "noface" ? "Look at the camera so we can find your face." : "Only you choose yours. Face tracking runs on your device — nothing is uploaded."}
+      </p>
+    </div>
+  );
+}
+
+function AccessoryThumb({ id }: { id: AccessoryId }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const c = ref.current;
+    if (!c) return;
+    const w = 90, h = 120;
+    c.width = w; c.height = h;
+    const ctx = c.getContext("2d")!;
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = "#fbe1da";
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = "#f1c3a5";
+    ctx.beginPath(); ctx.ellipse(w * 0.5, h * 0.62, w * 0.27, h * 0.24, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#431820";
+    for (const s of [-1, 1]) { ctx.beginPath(); ctx.arc(w * 0.5 + s * w * 0.1, h * 0.58, 2.2, 0, Math.PI * 2); ctx.fill(); }
+    drawAccessory(ctx, id, DEMO_POSE, w, h);
+  }, [id]);
+  return <canvas ref={ref} className="aspect-[3/4] w-full rounded-xl" aria-hidden />;
 }

@@ -1,6 +1,8 @@
 "use client";
 import { useEffect, useRef } from "react";
+import { drawAccessory } from "@/lib/booth/accessories";
 import { drawCover } from "@/lib/booth/compose";
+import type { FacePose } from "@/lib/booth/face";
 import { applyFilter } from "@/lib/filters";
 
 type Props = {
@@ -14,12 +16,16 @@ type Props = {
   placeholder?: React.ReactNode;
   muted?: boolean;
   onVideo?: (v: HTMLVideoElement | null) => void;
+  /** Called every frame: the face accessory to draw on top (already in tile coordinates). */
+  accessory?: () => { id: string; pose: FacePose | null } | null;
 };
 
 const SIZES: [number, number][] = [[360, 480], [270, 360], [180, 240]];
 
 /** Live preview. Uses the SAME filter function and crop/mirror math as capture. */
-export function CameraTile({ stream, mirror, filterId, strength, label, badge, overlay, placeholder, muted = true, onVideo }: Props) {
+export function CameraTile({ stream, mirror, filterId, strength, label, badge, overlay, placeholder, muted = true, onVideo, accessory }: Props) {
+  const accRef = useRef(accessory);
+  useEffect(() => { accRef.current = accessory; }, [accessory]);
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const params = useRef({ mirror, filterId, strength });
@@ -49,12 +55,14 @@ export function CameraTile({ stream, mirror, filterId, strength, label, badge, o
       if (!ctx) return;
       const { mirror, filterId, strength } = params.current;
       drawCover(ctx, v, w, h, mirror);
-      if (filterId === "original" || strength === 0) return;
+      const drawAcc = () => { const a = accRef.current?.(); if (a) drawAccessory(ctx, a.id, a.pose, w, h); };
+      if (filterId === "original" || strength === 0) { drawAcc(); return; }
       const t0 = performance.now();
       const img = ctx.getImageData(0, 0, w, h);
       const out = applyFilter({ width: w, height: h, data: img.data }, filterId, strength, 7);
       img.data.set(out.data);
       ctx.putImageData(img, 0, 0);
+      drawAcc();
       times.push(performance.now() - t0);
       if (times.length >= 20) {
         const avg = times.reduce((a, b) => a + b, 0) / times.length;

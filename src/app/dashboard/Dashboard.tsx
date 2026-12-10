@@ -6,6 +6,12 @@ import { Notice } from "@/components/AuthShell";
 import { Dialog } from "@/components/Dialog";
 import { RequireUser } from "@/components/RequireUser";
 import { SiteHeader } from "@/components/SiteHeader";
+import { Avatar } from "@/components/Avatar";
+import { Film, Person, Plus } from "@/components/Shapes";
+import Aurora from "@/components/reactbits/Aurora";
+import BlurText from "@/components/reactbits/BlurText";
+import CountUp from "@/components/reactbits/CountUp";
+import SpotlightCard from "@/components/reactbits/SpotlightCard";
 import { friendlyError } from "@/lib/errors";
 import { stripsDb } from "@/lib/strips-db";
 import { getBrowserSupabase } from "@/lib/supabase/client";
@@ -28,13 +34,32 @@ export function Dashboard() {
         {params.get("verified") === "1" && <Notice tone="success">Email verified. Welcome to Klikilig!</Notice>}
         {params.get("notice") === "signed-in" && <Notice>You’re already signed in — welcome back.</Notice>}
         {params.get("notice") === "password-updated" && <Notice tone="success">Your password was updated.</Notice>}
-        <RequireUser next="/dashboard">{() => <DashboardBody />}</RequireUser>
+        <RequireUser next="/dashboard">{(user) => <DashboardBody userId={user.id} />}</RequireUser>
       </main>
     </>
   );
 }
 
-function DashboardBody() {
+const TONES = ["from-[#ffb3c1] to-[#ff7a95]", "from-[#ffd6a5] to-[#ff9f68]", "from-[#cdb4ff] to-[#9b7bff]", "from-[#a8e6cf] to-[#56c596]", "from-[#a0d8ff] to-[#5aa9e6]"];
+
+function timeLeft(iso: string) {
+  const ms = new Date(iso).getTime() - Date.now();
+  if (ms <= 0) return { text: "Ending soon", pct: 0 };
+  const h = Math.floor(ms / 3600000), m = Math.floor((ms % 3600000) / 60000);
+  return { text: h ? `${h}h ${m}m left` : `${m}m left`, pct: Math.min(100, (ms / 86400000) * 100) };
+}
+
+function greeting() {
+  const h = new Date().getHours();
+  return h < 12 ? "Magandang umaga" : h < 18 ? "Magandang hapon" : "Magandang gabi";
+}
+
+function DashboardBody({ userId }: { userId: string }) {
+  const [me, setMe] = useState<{ name: string; avatar: string } | null>(null);
+  useEffect(() => {
+    getBrowserSupabase().from("profiles").select("display_name, avatar").eq("id", userId).maybeSingle()
+      .then(({ data }) => setMe({ name: data?.display_name ?? "", avatar: data?.avatar ?? "" }));
+  }, [userId]);
   const router = useRouter();
   const [rooms, setRooms] = useState<RoomRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -66,50 +91,97 @@ function DashboardBody() {
 
   return (
     <>
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="text-4xl text-burgundy">Your booth</h1>
-          <p className="text-ink-soft">Create a room for 2 to 5 people, then send one link to everyone.</p>
+      <section className="relative overflow-hidden rounded-[32px] border border-rose/70 bg-gradient-to-br from-blush via-[#fff1ec] to-[#ffe6d9] p-6 shadow-[0_20px_50px_-30px_rgba(67,24,32,.5)] sm:p-8">
+        <div className="pointer-events-none absolute inset-0 opacity-60" aria-hidden>
+          <Aurora colorStops={["#ff9fb2", "#ffd3b5", "#b31936"]} amplitude={0.8} blend={0.6} speed={0.6} lightMode mouseInteraction={false} />
         </div>
-        <Link href="/create" className="btn btn-primary">Create a room</Link>
-      </div>
+        <div className="relative z-10 flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-4">
+            <Link href="/profile" className="shrink-0 rounded-full border-4 border-ivory shadow-md" aria-label="Edit profile"><Avatar name={me?.name} color={me?.avatar} size={64} /></Link>
+            <div>
+              <p className="font-[family-name:var(--font-hand)] text-2xl text-cherry">{greeting()},</p>
+              <h1 className="text-4xl leading-none text-burgundy sm:text-5xl">{me && <BlurText key={me.name} text={me.name || "ka-kilig"} animateBy="letters" delay={40} trigger="load" className="flex" />}</h1>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2 sm:w-80">
+            <Link href="/create" className="group rounded-2xl bg-cherry p-4 text-white shadow-lg transition hover:-translate-y-0.5 hover:bg-cherry-dark">
+              <Plus className="h-7 w-7" />
+              <span className="mt-1 block font-semibold">New room</span>
+              <span className="text-xs text-white/80">For 2 to 5 people</span>
+            </Link>
+            <Link href="/strips" className="rounded-2xl border border-rose bg-ivory p-4 shadow-sm transition hover:-translate-y-0.5 hover:border-burgundy">
+              <Film className="h-7 w-7 text-cherry" />
+              <span className="mt-1 block font-semibold">My Strips</span>
+              <span className="text-xs text-ink-soft">{stripCount === null ? "…" : <CountUp to={stripCount} duration={1} />} saved here</span>
+            </Link>
+          </div>
+        </div>
+      </section>
       {error && <div className="mt-4"><Notice tone="error">{error}</Notice></div>}
 
-      <section aria-labelledby="active-title" className="mt-8">
-        <h2 id="active-title" className="text-2xl">Active rooms</h2>
-        {rooms === null ? <p role="status" className="mt-3 text-ink-soft">Loading rooms…</p>
-          : rooms.length === 0 ? <p className="card mt-3 p-5 text-ink-soft">No active rooms. Rooms last 24 hours after you create them.</p>
-          : (
-            <ul className="mt-3 grid gap-3">
-              {rooms.map((r) => (
-                <li key={r.room_id} className="card flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
-                  <div>
-                    <p className="font-serif text-xl">{r.title}</p>
-                    <p className="text-sm text-ink-soft">
-                      {r.seat === "host" ? "You’re the host" : "You’re a guest"} · {whoText(r)} ·{" "}
-                      Expires {new Date(r.expires_at).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" })}
-                      {r.mode === "adult" && " · Private session"}
-                    </p>
+      <section aria-labelledby="active-title" className="mt-10">
+        <div className="flex items-end justify-between gap-3">
+          <h2 id="active-title" className="text-3xl text-burgundy">Active rooms</h2>
+          {rooms && rooms.length > 0 && <span className="text-sm text-ink-soft"><CountUp to={rooms.length} duration={1} /> open · rooms last 24 hours</span>}
+        </div>
+        {rooms === null ? (
+          <div className="mt-4 grid gap-4 sm:grid-cols-2" role="status" aria-label="Loading rooms">
+            {[0, 1].map((i) => <div key={i} className="card h-44 animate-pulse bg-blush/40" />)}
+          </div>
+        ) : rooms.length === 0 ? (
+          <div className="card mt-4 flex flex-col items-center px-6 py-12 text-center">
+            <div className="flex -space-x-3" aria-hidden>
+              {[0, 1, 2].map((i) => <span key={i} className={`grid h-14 w-14 place-items-end justify-center overflow-hidden rounded-full border-4 border-ivory bg-gradient-to-br ${TONES[i]} text-white/85`}><Person className="h-11 w-11" /></span>)}
+            </div>
+            <h3 className="mt-5 text-2xl text-burgundy">No booths open yet</h3>
+            <p className="mt-1 max-w-sm text-ink-soft">Start a room, send one link, and take a photo strip together — even if you’re miles apart.</p>
+            <Link href="/create" className="btn btn-primary mt-6">Create your first room</Link>
+          </div>
+        ) : (
+          <ul className="mt-4 grid gap-4 sm:grid-cols-2">
+            {rooms.map((r) => {
+              const t = timeLeft(r.expires_at);
+              const names = (r.member_names ?? []).filter(Boolean) as string[];
+              const open = Math.max(0, r.max_members - r.member_count);
+              return (
+                <li key={r.room_id} className="transition hover:-translate-y-0.5">
+                  <SpotlightCard theme="light" spotlightColor="rgba(179, 25, 54, 0.35)" className="flex h-full flex-col rounded-[22px] p-5"
+                    style={{ ["--spotlight-card-surface" as string]: "#fffcf7", ["--spotlight-card-border" as string]: "rgba(218,182,175,.8)" }}>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="truncate font-serif text-2xl text-burgundy">{r.title}</p>
+                      <p className="mt-0.5 text-sm text-ink-soft">{r.seat === "host" ? "You’re the host" : "You’re a guest"}{r.mode === "adult" && " · Private"}</p>
+                    </div>
+                    <span className="shrink-0 rounded-full bg-blush px-3 py-1 text-xs font-semibold text-cherry">{r.member_count}/{r.max_members}</span>
                   </div>
-                  <div className="flex flex-wrap gap-2">
-                    <button className="btn btn-primary !min-h-11" onClick={() => router.push(`/room/${r.room_id}`)}>Resume</button>
-                    {r.seat === "host" && r.member_count < r.max_members && <button className="btn btn-secondary !min-h-11" onClick={() => router.push(`/room/${r.room_id}?invite=1`)}>{r.max_members > 2 ? "Invite people" : "Invite partner"}</button>}
+                  <div className="mt-4 flex items-center gap-3">
+                    <div className="flex -space-x-2">
+                      {Array.from({ length: r.member_count }, (_, i) => (
+                        <span key={i} className={`grid h-9 w-9 place-items-center rounded-full border-2 border-ivory bg-gradient-to-br ${TONES[i % TONES.length]} text-sm font-semibold text-white`}>
+                          {i === 0 ? "Me" : (names[i - 1] ?? "?").slice(0, 1).toUpperCase()}
+                        </span>
+                      ))}
+                      {Array.from({ length: open }, (_, i) => <span key={`o${i}`} className="grid h-9 w-9 place-items-center rounded-full border-2 border-dashed border-rose bg-ivory text-ink-soft"><Plus className="h-3.5 w-3.5" /></span>)}
+                    </div>
+                    <p className="min-w-0 truncate text-sm text-ink-soft">{whoText(r)}</p>
+                  </div>
+                  <div className="mt-4">
+                    <div className="h-1.5 overflow-hidden rounded-full bg-blush"><div className="h-full rounded-full bg-cherry" style={{ width: `${t.pct}%` }} /></div>
+                    <p className="mt-1 text-xs text-ink-soft">{t.text}</p>
+                  </div>
+                  <div className="mt-5 flex flex-wrap gap-2">
+                    <button className="btn btn-primary !min-h-11 flex-1" onClick={() => router.push(`/room/${r.room_id}`)}>Enter booth</button>
+                    {r.seat === "host" && open > 0 && <button className="btn btn-secondary !min-h-11" onClick={() => router.push(`/room/${r.room_id}?invite=1`)}>Invite</button>}
                     {r.seat === "host"
-                      ? <button className="btn btn-ghost rounded-full" onClick={() => setConfirm({ room: r, action: "end" })}>End room</button>
-                      : <button className="btn btn-ghost rounded-full" onClick={() => setConfirm({ room: r, action: "leave" })}>Leave</button>}
+                      ? <button className="btn btn-ghost !min-h-11 rounded-full text-sm" onClick={() => setConfirm({ room: r, action: "end" })}>End</button>
+                      : <button className="btn btn-ghost !min-h-11 rounded-full text-sm" onClick={() => setConfirm({ room: r, action: "leave" })}>Leave</button>}
                   </div>
+                  </SpotlightCard>
                 </li>
-              ))}
-            </ul>
-          )}
-      </section>
-
-      <section aria-labelledby="strips-title" className="mt-10">
-        <h2 id="strips-title" className="text-2xl">My Strips</h2>
-        <Link href="/strips" className="card mt-3 flex items-center justify-between p-5 hover:border-cherry">
-          <span><span className="font-semibold">{stripCount ?? "…"} saved</span> <span className="text-ink-soft">· Saved on this device</span></span>
-          <span aria-hidden>→</span>
-        </Link>
+              );
+            })}
+          </ul>
+        )}
       </section>
 
       <Dialog open={!!confirm} onClose={() => setConfirm(null)} title={confirm?.action === "end" ? "End this room?" : "Leave this room?"}>

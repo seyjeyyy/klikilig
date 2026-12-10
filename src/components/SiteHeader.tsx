@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { getBrowserSupabase } from "@/lib/supabase/client";
+import { Avatar } from "./Avatar";
 import { StampMark, Wordmark } from "./Logo";
 import { useUser } from "./useUser";
 
@@ -39,12 +40,12 @@ export function SiteHeader({ minimal = false }: { minimal?: boolean }) {
 function AccountMenu({ userId, email }: { userId: string; email: string }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
-  const [profile, setProfile] = useState<{ name: string; avatar: string }>({ name: "", avatar: "♡" });
+  const [profile, setProfile] = useState<{ name: string; avatar: string }>({ name: "", avatar: "" });
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     getBrowserSupabase().from("profiles").select("display_name, avatar").eq("id", userId).maybeSingle()
-      .then(({ data }) => setProfile({ name: data?.display_name ?? "", avatar: data?.avatar || "♡" }));
+      .then(({ data }) => setProfile({ name: data?.display_name ?? "", avatar: data?.avatar ?? "" }));
   }, [userId]);
 
   useEffect(() => {
@@ -66,7 +67,7 @@ function AccountMenu({ userId, email }: { userId: string; email: string }) {
   return (
     <div ref={ref} className="relative">
       <button className="flex min-h-11 items-center gap-2 rounded-full border-2 border-rose bg-white py-1 pl-1 pr-3" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        <span className="grid h-9 w-9 place-items-center rounded-full bg-blush text-xl" aria-hidden>{profile.avatar}</span>
+        <Avatar name={profile.name || email} color={profile.avatar} size={36} />
         <span className="hidden max-w-[10rem] truncate font-semibold sm:inline">{profile.name || "Account"}</span>
         <span className="sr-only sm:hidden">Account menu</span>
         <span aria-hidden className="text-xs">▾</span>
@@ -74,10 +75,10 @@ function AccountMenu({ userId, email }: { userId: string; email: string }) {
       {open && (
         <div role="menu" className="absolute right-0 z-40 mt-2 w-60 rounded-2xl border border-rose bg-ivory p-2 shadow-xl">
           <p className="truncate px-3 pb-2 pt-1 text-xs text-ink-soft">{email}</p>
-          <Link role="menuitem" href="/dashboard" className={item} onClick={() => setOpen(false)}>🏠 My booth</Link>
-          <Link role="menuitem" href="/create" className={item} onClick={() => setOpen(false)}>➕ Create a room</Link>
-          <Link role="menuitem" href="/strips" className={item} onClick={() => setOpen(false)}>🎞️ My Strips</Link>
-          <Link role="menuitem" href="/profile" className={item} onClick={() => setOpen(false)}>👤 Edit profile</Link>
+          <Link role="menuitem" href="/dashboard" className={item} onClick={() => setOpen(false)}>My booth</Link>
+          <Link role="menuitem" href="/create" className={item} onClick={() => setOpen(false)}>Create a room</Link>
+          <Link role="menuitem" href="/strips" className={item} onClick={() => setOpen(false)}>My Strips</Link>
+          <Link role="menuitem" href="/profile" className={item} onClick={() => setOpen(false)}>Edit profile</Link>
           <hr className="my-1 border-rose" />
           <button role="menuitem" className={`${item} w-full font-semibold text-cherry`} onClick={() => void logout()}>Log out</button>
         </div>

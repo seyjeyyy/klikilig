@@ -10,7 +10,9 @@ const eslintConfig = defineConfig([
     // QR codes, local strips); next/image cannot optimise those.
     rules: { "@next/next/no-img-element": "off" },
   },
-  globalIgnores([".next/**", "out/**", "build/**", "next-env.d.ts", "playwright-report/**", "test-results/**"]),
+  globalIgnores([".next/**", "out/**", "build/**", "next-env.d.ts", "playwright-report/**", "test-results/**",
+    // Vendored React Bits components (reactbits.dev), kept as published.
+    "src/components/reactbits/**"]),
 ]);
 
 export default eslintConfig;

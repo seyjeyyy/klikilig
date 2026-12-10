@@ -4,10 +4,10 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Notice } from "@/components/AuthShell";
 import { RequireUser } from "@/components/RequireUser";
+import { Avatar, AVATAR_COLORS, avatarColor, DEFAULT_AVATAR } from "@/components/Avatar";
 import { ADULT_MODE_UI_ENABLED } from "@/lib/env";
 import { getBrowserSupabase } from "@/lib/supabase/client";
 
-const AVATARS = ["♡", "😊", "😎", "🥰", "😜", "🤓", "🥳", "😺", "🐶", "🐼", "🦊", "🐰", "🐻", "🐸", "🌸", "🌻", "🌈", "⭐", "🍓", "🍜", "🧋", "🎀", "🎧", "📸"];
 
 type Msg = { tone: "success" | "error"; text: string } | null;
 
@@ -18,7 +18,7 @@ export function Profile() {
 function ProfileBody({ userId, email, pendingEmail }: { userId: string; email: string; pendingEmail: string | null }) {
   const router = useRouter();
   const [name, setName] = useState("");
-  const [avatar, setAvatar] = useState("♡");
+  const [avatar, setAvatar] = useState<string>(DEFAULT_AVATAR);
   const [loaded, setLoaded] = useState(false);
   const [profileMsg, setProfileMsg] = useState<Msg>(null);
   const [saving, setSaving] = useState(false);
@@ -28,7 +28,7 @@ function ProfileBody({ userId, email, pendingEmail }: { userId: string; email: s
     const sb = getBrowserSupabase();
     sb.from("profiles").select("display_name, avatar").eq("id", userId).maybeSingle().then(({ data }) => {
       setName(data?.display_name ?? "");
-      setAvatar(data?.avatar || "♡");
+      setAvatar(AVATAR_COLORS.some((c) => c.id === data?.avatar) ? data!.avatar : DEFAULT_AVATAR);
       setLoaded(true);
     });
     if (ADULT_MODE_UI_ENABLED) sb.from("age_eligibility").select("expires_at").maybeSingle().then(({ data }) => setEligibility(data?.expires_at ?? null));
@@ -98,7 +98,7 @@ function ProfileBody({ userId, email, pendingEmail }: { userId: string; email: s
     <div className="space-y-5">
       <section className="card p-6 sm:p-8" aria-labelledby="profile-title">
         <div className="flex items-center gap-4">
-          <span className="grid h-16 w-16 shrink-0 place-items-center rounded-full bg-blush text-4xl" aria-hidden>{avatar}</span>
+          <Avatar name={name || email} color={avatar} size={64} className="shadow-md" />
           <div className="min-w-0">
             <h1 id="profile-title" className="truncate text-4xl">{loaded ? name || "Your profile" : "Your profile"}</h1>
             <p className="truncate text-ink-soft">{email}</p>
@@ -112,15 +112,17 @@ function ProfileBody({ userId, email, pendingEmail }: { userId: string; email: s
             <p className="hint mt-1">People in your booths see this name.</p>
           </div>
           <fieldset>
-            <legend className="label">Avatar</legend>
-            <div className="grid grid-cols-8 gap-2">
-              {AVATARS.map((a) => (
-                <label key={a} className={`grid aspect-square cursor-pointer place-items-center rounded-2xl border-2 text-2xl ${avatar === a ? "border-cherry bg-blush" : "border-rose bg-white"}`}>
-                  <input type="radio" name="avatar" value={a} checked={avatar === a} onChange={() => setAvatar(a)} className="sr-only" />
-                  <span aria-label={`Avatar ${a}`}>{a}</span>
+            <legend className="label">Avatar color</legend>
+            <div className="flex flex-wrap gap-3">
+              {AVATAR_COLORS.map((c) => (
+                <label key={c.id} title={c.label} className={`relative grid h-12 w-12 cursor-pointer place-items-center rounded-full bg-gradient-to-br ${avatarColor(c.id)} transition has-[:focus-visible]:outline has-[:focus-visible]:outline-3 has-[:focus-visible]:outline-cherry ${avatar === c.id ? "ring-4 ring-cherry ring-offset-2 ring-offset-ivory" : "hover:scale-105"}`}>
+                  <input type="radio" name="avatar" value={c.id} checked={avatar === c.id} onChange={() => setAvatar(c.id)} className="sr-only" />
+                  <span className="sr-only">{c.label}</span>
+                  {avatar === c.id && <svg viewBox="0 0 24 24" className="h-5 w-5 text-white" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M5 12l5 5 9-10" /></svg>}
                 </label>
               ))}
             </div>
+            <p className="hint mt-2">Your initials show on this color in booths and the menu.</p>
           </fieldset>
           <button className="btn btn-primary" disabled={saving || !loaded} aria-busy={saving}>{saving ? "Saving…" : "Save profile"}</button>
         </form>

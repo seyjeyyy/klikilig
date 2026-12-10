@@ -7,16 +7,23 @@
 import type * as THREE_NS from "three";
 import { mulberry32 } from "@/lib/filters";
 
+type Toggle = { on: boolean; include: boolean };
+
+/** Particle effects (IG-style overlays), drawn the same way in 3D and in the 2D fallback. */
+export const PARTICLE_FX = ["butterflies", "petals", "snow", "bubbles", "confetti", "glitter"] as const;
+export type ParticleFx = (typeof PARTICLE_FX)[number];
+
 export type EffectsState = {
   heart: { on: boolean; include: boolean; x: number; y: number; scale: number };
-  floating: { on: boolean; include: boolean };
-  starlight: { on: boolean; include: boolean };
-};
+  floating: Toggle;
+  starlight: Toggle;
+} & Record<ParticleFx, Toggle>;
 
 export const DEFAULT_EFFECTS: EffectsState = {
   heart: { on: false, include: false, x: 0.5, y: 0.55, scale: 0.42 },
   floating: { on: false, include: false },
   starlight: { on: false, include: false },
+  ...(Object.fromEntries(PARTICLE_FX.map((k) => [k, { on: false, include: false }])) as Record<ParticleFx, Toggle>),
 };
 
 export function normalizeEffects(raw: unknown): EffectsState {
@@ -29,7 +36,53 @@ export function normalizeEffects(raw: unknown): EffectsState {
     },
     floating: { on: Boolean(r.floating?.on), include: Boolean(r.floating?.include) },
     starlight: { on: Boolean(r.starlight?.on), include: Boolean(r.starlight?.include) },
+    ...(Object.fromEntries(PARTICLE_FX.map((k) => [k, { on: Boolean(r[k]?.on), include: Boolean(r[k]?.include) }])) as Record<ParticleFx, Toggle>),
   };
+}
+
+/** Scattered positions across the whole frame (for falling / rising particles). */
+export function scatter(seed: number, count: number) {
+  const rand = mulberry32(seed);
+  return Array.from({ length: count }, () => ({ x: rand(), y: rand(), s: 0.5 + rand() * 0.8, phase: rand() * Math.PI * 2, speed: 0.6 + rand() * 0.8 }));
+}
+
+const wrap01 = (v: number) => ((v % 1) + 1) % 1;
+const CONFETTI = ["#ff4d6d", "#ffd23d", "#33c4ff", "#7ee081", "#b98cff", "#ff9f43"];
+const BUTTERFLY = ["#ff7aa8", "#9b7bff", "#ffb84d", "#5ec8ff"];
+
+/** Where each particle effect is at time t (seconds), in frame-relative units (y down). */
+export function particleState(kind: ParticleFx, seed: number, t: number) {
+  switch (kind) {
+    case "butterflies":
+      return edgePositions(seed ^ 0x1b873593, 7, 0.16).map((p, i) => ({
+        x: p.x + Math.sin(t * 0.5 + p.phase) * 0.02, y: p.y + Math.cos(t * 0.7 + p.phase) * 0.02,
+        size: 0.08 * p.s, flap: Math.abs(Math.sin(t * 7 + p.phase)), rot: Math.sin(p.phase) * 0.5, color: BUTTERFLY[i % BUTTERFLY.length],
+      }));
+    case "petals":
+      return scatter(seed ^ 0x2545f491, 22).map((p) => ({
+        x: wrap01(p.x + Math.sin(t * 0.6 + p.phase) * 0.04 + t * 0.012), y: wrap01(p.y + t * 0.05 * p.speed),
+        size: 0.022 * p.s, rot: t * 1.4 * p.speed + p.phase, flap: 0, color: "#ffb7c9",
+      }));
+    case "snow":
+      return scatter(seed ^ 0x68e31da4, 40).map((p) => ({
+        x: wrap01(p.x + Math.sin(t * 0.8 + p.phase) * 0.015), y: wrap01(p.y + t * 0.06 * p.speed),
+        size: 0.008 * p.s, rot: 0, flap: 0, color: "#ffffff",
+      }));
+    case "bubbles":
+      return edgePositions(seed ^ 0x3c6ef372, 14, 0.18).map((p) => ({
+        x: p.x + Math.sin(t + p.phase) * 0.01, y: wrap01(p.y - t * 0.04 * (0.6 + p.s * 0.5)),
+        size: 0.03 * p.s, rot: 0, flap: 0, color: "#bfe9ff",
+      }));
+    case "confetti":
+      return scatter(seed ^ 0x7f4a7c15, 34).map((p, i) => ({
+        x: wrap01(p.x + Math.sin(t * 1.1 + p.phase) * 0.02), y: wrap01(p.y + t * 0.09 * p.speed),
+        size: 0.014 * p.s, rot: t * 4 * p.speed + p.phase, flap: Math.abs(Math.cos(t * 5 * p.speed + p.phase)), color: CONFETTI[i % CONFETTI.length],
+      }));
+    case "glitter":
+      return scatter(seed ^ 0x6a09e667, 48).map((p) => ({
+        x: p.x, y: p.y, size: 0.034 * p.s * Math.max(0, Math.sin(t * 2.5 * p.speed + p.phase)), rot: p.phase, flap: 0, color: "#fff6d6",
+      }));
+  }
 }
 
 const CHERRY = 0xb31936;
@@ -144,7 +197,85 @@ function buildScene(THREE: typeof THREE_NS, aspect: number, seed: number): Scene
     return { m, p };
   });
 
+  // Particle effects: one small mesh pool per effect.
+  const circleGeo = new THREE.CircleGeometry(1, 20);
+  const planeGeo = new THREE.PlaneGeometry(1, 1);
+  const petalShape = new THREE.Shape();
+  petalShape.moveTo(0, -1); petalShape.quadraticCurveTo(0.9, -0.2, 0.25, 0.9); petalShape.lineTo(0, 0.6); petalShape.lineTo(-0.25, 0.9); petalShape.quadraticCurveTo(-0.9, -0.2, 0, -1);
+  const petalGeo = new THREE.ShapeGeometry(petalShape);
+  const wingShape = new THREE.Shape();
+  wingShape.moveTo(0, 0); wingShape.bezierCurveTo(0.5, 0.9, 1.1, 0.8, 0.9, 0.1); wingShape.bezierCurveTo(1.0, -0.5, 0.4, -0.7, 0, 0);
+  const wingGeo = new THREE.ShapeGeometry(wingShape);
+  const sparkShape = new THREE.Shape();
+  for (let i = 0; i < 8; i++) { const r = i % 2 ? 0.22 : 1; const a = (i / 8) * Math.PI * 2; if (i === 0) sparkShape.moveTo(Math.cos(a) * r, Math.sin(a) * r); else sparkShape.lineTo(Math.cos(a) * r, Math.sin(a) * r); }
+  const sparkGeo = new THREE.ShapeGeometry(sparkShape);
+  disposables.push(circleGeo, planeGeo, petalGeo, wingGeo, sparkGeo);
+  const matCache = new Map<string, THREE_NS.Material>();
+  const flat = (color: string, opacity = 1) => {
+    const k = color + opacity;
+    if (!matCache.has(k)) { const m = new THREE.MeshBasicMaterial({ color, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false }); matCache.set(k, m); disposables.push(m); }
+    return matCache.get(k)!;
+  };
+  const ringGeo = new THREE.RingGeometry(0.88, 1, 32);
+  const shineGeo = new THREE.CircleGeometry(0.22, 12);
+  disposables.push(ringGeo, shineGeo);
+  const pools = new Map<ParticleFx, THREE_NS.Object3D[]>();
+  const poolFor = (kind: ParticleFx, n: number) => {
+    let pool = pools.get(kind);
+    if (pool) return pool;
+    const first = particleState(kind, seed, 0);
+    pool = first.slice(0, n).map((q) => {
+      let o: THREE_NS.Object3D;
+      if (kind === "butterflies") {
+        const g = new THREE.Group();
+        const l = new THREE.Mesh(wingGeo, flat(q.color, 0.92)); const r = new THREE.Mesh(wingGeo, flat(q.color, 0.92));
+        r.scale.x = -1; g.add(l, r);
+        o = g;
+      } else if (kind === "petals") o = new THREE.Mesh(petalGeo, flat(q.color, 0.9));
+      else if (kind === "snow") o = new THREE.Mesh(circleGeo, flat(q.color, 0.9));
+      else if (kind === "bubbles") {
+        const g = new THREE.Group();
+        const shine = new THREE.Mesh(shineGeo, flat("#ffffff", 0.85));
+        shine.position.set(-0.38, 0.38, 0.01);
+        g.add(new THREE.Mesh(circleGeo, flat("#dff4ff", 0.16)), new THREE.Mesh(ringGeo, flat("#ffffff", 0.7)), shine);
+        o = g;
+      }
+      else if (kind === "confetti") o = new THREE.Mesh(planeGeo, flat(q.color, 0.95));
+      else o = new THREE.Mesh(sparkGeo, flat(q.color, 0.95));
+      scene.add(o);
+      return o;
+    });
+    pools.set(kind, pool);
+    return pool;
+  };
+
   const update = (fx: EffectsState, tMs: number, onlyIncluded: boolean, reduced: boolean) => {
+    {
+      const tt = reduced ? 0 : tMs / 1000;
+      for (const kind of PARTICLE_FX) {
+        const on = fx[kind].on && (!onlyIncluded || fx[kind].include);
+        if (!on && !pools.has(kind)) continue;
+        const st = particleState(kind, seed, tt);
+        const pool = poolFor(kind, st.length);
+        pool.forEach((o, i) => {
+          const q = st[i];
+          o.visible = on && q.size > 0.0005;
+          o.position.set(q.x * aspect, 1 - q.y, 1);
+          if (kind === "butterflies") {
+            o.scale.set(q.size, q.size, q.size);
+            o.rotation.set(0, 0, q.rot);
+            const [l, r] = (o as THREE_NS.Group).children;
+            l.rotation.y = q.flap * 1.1; r.rotation.y = -q.flap * 1.1;
+          } else if (kind === "confetti") {
+            o.scale.set(q.size, q.size * 1.8 * Math.max(0.15, q.flap), 1);
+            o.rotation.set(0, 0, q.rot);
+          } else {
+            o.scale.set(q.size, q.size, q.size);
+            o.rotation.set(0, 0, q.rot);
+          }
+        });
+      }
+    }
     const t = reduced ? 0 : tMs / 1000;
     const show = (e: { on: boolean; include: boolean }) => e.on && (!onlyIncluded || e.include);
     heart.visible = show(fx.heart);
@@ -212,6 +343,7 @@ export function drawEffects2D(ctx: CanvasRenderingContext2D, w: number, h: numbe
     }
     ctx.restore();
   }
+  drawParticles2D(ctx, w, h, fx, seed, t, onlyIncluded);
   if (show(fx.starlight)) {
     ctx.save();
     ctx.fillStyle = "#e8b84a";
@@ -233,7 +365,46 @@ export function drawEffects2D(ctx: CanvasRenderingContext2D, w: number, h: numbe
 
 export function anyEffect(fx: EffectsState, onlyIncluded: boolean) {
   const v = (e: { on: boolean; include: boolean }) => e.on && (!onlyIncluded || e.include);
-  return v(fx.heart) || v(fx.floating) || v(fx.starlight);
+  return v(fx.heart) || v(fx.floating) || v(fx.starlight) || PARTICLE_FX.some((k) => v(fx[k]));
+}
+
+function drawParticles2D(ctx: CanvasRenderingContext2D, w: number, h: number, fx: EffectsState, seed: number, t: number, onlyIncluded: boolean) {
+  for (const kind of PARTICLE_FX) {
+    if (!fx[kind].on || (onlyIncluded && !fx[kind].include)) continue;
+    for (const q of particleState(kind, seed, t)) {
+      const x = q.x * w, y = q.y * h, r = q.size * h;
+      if (r <= 0.2) continue;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(-q.rot);
+      ctx.fillStyle = q.color;
+      if (kind === "butterflies") {
+        const k = Math.max(0.15, Math.cos(q.flap * 1.1));
+        for (const sgn of [-1, 1]) {
+          ctx.beginPath(); ctx.ellipse(sgn * r * 0.5 * k, -r * 0.25, r * 0.55 * k, r * 0.45, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.ellipse(sgn * r * 0.35 * k, r * 0.3, r * 0.35 * k, r * 0.3, 0, 0, Math.PI * 2); ctx.fill();
+        }
+      } else if (kind === "petals") {
+        ctx.globalAlpha = 0.9;
+        ctx.beginPath(); ctx.ellipse(0, 0, r * 0.6, r, 0, 0, Math.PI * 2); ctx.fill();
+      } else if (kind === "snow") {
+        ctx.globalAlpha = 0.9; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
+      } else if (kind === "bubbles") {
+        ctx.globalAlpha = 0.5; ctx.strokeStyle = "#ffffff"; ctx.lineWidth = Math.max(1, r * 0.08);
+        ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.stroke();
+        ctx.globalAlpha = 0.16; ctx.fill();
+        ctx.globalAlpha = 0.85; ctx.fillStyle = "#ffffff"; ctx.beginPath(); ctx.arc(-r * 0.38, -r * 0.38, r * 0.22, 0, Math.PI * 2); ctx.fill();
+      } else if (kind === "confetti") {
+        const hh = r * 1.8 * Math.max(0.15, q.flap);
+        ctx.fillRect(-r / 2, -hh / 2, r, hh);
+      } else {
+        ctx.beginPath();
+        for (let i = 0; i < 8; i++) { const rr = i % 2 ? r * 0.22 : r; const a = (i / 8) * Math.PI * 2; ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr); }
+        ctx.closePath(); ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
 }
 
 /** Render the included effects once (frozen settings, seed and timestamp) for a captured pair. */

@@ -92,7 +92,7 @@ export function drawSampleBack(): HTMLCanvasElement {
   ctx.fillText("IF YOU WERE HERE RIGHT NOW, I’D…", 80, 120);
   ctx.fillStyle = "#431820";
   ctx.font = `58px ${hand}`;
-  ["steal your fries", "and pretend I didn’t. 🍟"].forEach((l, i) => ctx.fillText(l, 80, 240 + i * 70));
+  ["steal your fries", "and pretend I didn’t."].forEach((l, i) => ctx.fillText(l, 80, 240 + i * 70));
   ctx.fillStyle = "#B31936";
   ctx.font = `52px ${hand}`;
   ctx.fillText("— Ria", 340, 450);
