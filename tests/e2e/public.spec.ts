@@ -22,8 +22,8 @@ test("landing: invitation design, actions, and no camera request", async ({ page
   await expect(create).toBeVisible();
   await expect(preview).toBeVisible();
   await expect(page.getByText("Invite your people")).toBeVisible();
-  await expect(page.getByText("Take your photos")).toBeVisible();
-  await expect(page.getByText("Turn it over", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Count down together" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Read the secret notes" })).toBeVisible();
   await expect(page.getByText("Sample illustration — not a real photo")).toBeVisible();
 
   await preview.click();
@@ -70,7 +70,7 @@ test("an expired link reported in the URL fragment shows the recovery state", as
 test("signup form reports accessible errors", async ({ page }) => {
   await page.goto("/signup?intent=invite");
   await expect(page.getByText("Sign up to accept your private invitation.")).toBeVisible();
-  await page.getByRole("button", { name: "Sign up" }).click();
+  await page.getByRole("button", { name: "Sign up", exact: true }).click();
   await expect(page.getByLabel("Email")).toHaveAttribute("aria-invalid", "true");
   await expect(page.getByText("Enter a valid email address.")).toBeVisible();
 });
@@ -84,7 +84,7 @@ test("login shows the verified banner only when verification is known", async ({
 
 test("invite page explains itself and never claims success without a token", async ({ page }) => {
   await page.goto("/invite");
-  await expect(page.getByText(/Opening this page doesn’t use up the invitation/)).toBeVisible();
+  await expect(page.getByText(/Opening this page doesn’t take a spot/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Join this room" })).toHaveCount(0);
 });
 
