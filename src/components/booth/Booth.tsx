@@ -28,6 +28,7 @@ import { InviteSheet } from "./InviteSheet";
 import { StripEditor } from "./StripEditor";
 import { AccessoryTray, EffectsPanel, FilterTray } from "./Trays";
 import { drawAccessory, isAccessorySet } from "@/lib/booth/accessories";
+import { getPrefs, playSound, vibrate } from "@/lib/prefs";
 import { detectPose, lerpPose, loadFaceTracker, sanitizePose, type FacePose } from "@/lib/booth/face";
 import { CAMERA_ERROR_TEXT, useCamera } from "./useCamera";
 import { useRoomSnapshot, type Member, type Round } from "./useRoomSnapshot";
@@ -353,6 +354,16 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
   const [flash, setFlash] = useState(false);
   const [promptIdx, setPromptIdx] = useState(0);
   const [guide, setGuide] = useState(true);
+  useEffect(() => { setGuide(getPrefs().poseGuide); }, []); // eslint-disable-line react-hooks/set-state-in-effect -- per-device preference
+  const lastBeep = useRef<number | null>(null);
+  // Countdown beeps (device preference). Computed here so the hook runs before any early return.
+  const beepLeft = countdownEnd ? Math.max(0, Math.ceil((countdownEnd - now) / 1000)) : null;
+  useEffect(() => {
+    if (beepLeft === null) { lastBeep.current = null; return; }
+    if (beepLeft === lastBeep.current || beepLeft === 0) return;
+    lastBeep.current = beepLeft;
+    playSound(beepLeft === 1 ? "go" : "tick");
+  }, [beepLeft]);
   const targetShots = room?.target_shots ?? 3;
   const prompts = isGroup || members.length > 2 ? PROMPTS_GROUP : PROMPTS_PAIR;
 
@@ -405,8 +416,8 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
   const doCapture = useCallback(async (r: Round) => {
     setCountdownEnd(null);
     if (myPos === null) return;
-    setFlash(true);
-    setTimeout(() => setFlash(false), 250);
+    playSound("shutter"); vibrate(40);
+    if (getPrefs().flash) { setFlash(true); setTimeout(() => setFlash(false), 250); }
     const v = localVideoRef.current;
     if (captureCancelled.current || !v || v.readyState < 2 || document.visibilityState !== "visible") {
       void rpc("finish_capture", { p_round: r.id, p_status: "failed" }).then(() => { poke(); void refresh(); });
@@ -415,7 +426,7 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
     const fr = r.frozen;
     const f = fr.match_filters ? { filter_id: fr.shared_filter_id, strength: fr.shared_strength } : fr.members?.[String(myPos)] ?? { filter_id: "original", strength: 100 };
     const tile = captureTile(v, facingRef.current === "user", f.filter_id, f.strength, (Number(fr.seed) || 1) + myPos * 7919);
-    if (myAccRef.current !== "none" && myPose.current) drawAccessory(tile.getContext("2d")!, myAccRef.current, myPose.current, tile.width, tile.height);
+    if (myAccRef.current !== "none") drawAccessory(tile.getContext("2d")!, myAccRef.current, myPose.current, tile.width, tile.height);
     try {
       const blob = await canvasToBlob(tile, "image/jpeg", 0.92);
       const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -992,10 +1003,14 @@ function BoothInner({ roomId, userId }: { roomId: string; userId: string }) {
               )}
 
               <div className="mt-4 rounded-3xl bg-ivory p-3 shadow-sm sm:p-4">
-                <div role="tablist" aria-label="Photo style" className="mb-3 flex gap-2">
-                  <button role="tab" aria-selected={tab === "filters"} className={`rounded-full px-4 py-2 text-sm font-semibold ${tab === "filters" ? "bg-burgundy text-cream" : "bg-white"}`} onClick={() => setTab("filters")}>Filters</button>
-                  <button role="tab" aria-selected={tab === "effects"} className={`rounded-full px-4 py-2 text-sm font-semibold ${tab === "effects" ? "bg-burgundy text-cream" : "bg-white"}`} onClick={() => setTab("effects")}>3D Effects</button>
-                  <button role="tab" aria-selected={tab === "face"} className={`rounded-full px-4 py-2 text-sm font-semibold ${tab === "face" ? "bg-burgundy text-cream" : "bg-white"}`} onClick={() => setTab("face")}>Ears &amp; Hats</button>
+                <div role="tablist" aria-label="Photo style" className="mb-4 grid grid-cols-3 gap-1 rounded-full bg-white p-1 shadow-sm">
+                  {([["filters", "Filters", "M12 3a9 9 0 1 0 0 18 4.5 4.5 0 0 1 0-9 4.5 4.5 0 0 0 0-9z"], ["effects", "3D Effects", "M12 3l2.5 5.5L20 9l-4 4 1 6-5-3-5 3 1-6-4-4 5.5-.5z"], ["face", "Ears & Hats", "M4 14c0-4.4 3.6-8 8-8s8 3.6 8 8M2 14h20M7 6 5 2M17 6l2-4"]] as const).map(([k, label, d]) => (
+                    <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
+                      className={`flex min-h-10 items-center justify-center gap-1.5 rounded-full px-2 text-sm font-semibold transition ${tab === k ? "bg-burgundy text-cream shadow" : "text-ink hover:bg-blush"}`}>
+                      <svg viewBox="0 0 24 24" className="hidden h-4 w-4 sm:block" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" aria-hidden><path d={d} /></svg>
+                      <span className="truncate">{label}</span>
+                    </button>
+                  ))}
                 </div>
                 {tab === "filters" ? (
                   <FilterTray filterId={mine.id} strength={mine.strength} match={match} disabled={!!activeRound}

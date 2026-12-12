@@ -64,6 +64,7 @@ function DashboardBody({ userId }: { userId: string }) {
   const [rooms, setRooms] = useState<RoomRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [stripCount, setStripCount] = useState<number | null>(null);
+  const [recent, setRecent] = useState<{ id: string; title: string; url: string; createdAt: number }[]>([]);
   const [confirm, setConfirm] = useState<{ room: RoomRow; action: "end" | "leave" } | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -75,7 +76,14 @@ function DashboardBody({ userId }: { userId: string }) {
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- initial fetch
     void load();
-    stripsDb.list().then((s) => setStripCount(s.length)).catch(() => setStripCount(0));
+    let urls: string[] = [];
+    stripsDb.list().then((s) => {
+      setStripCount(s.length);
+      const top = s.slice(0, 6).map((x) => ({ id: x.id, title: x.title, createdAt: x.createdAt, url: URL.createObjectURL(x.strip) }));
+      urls = top.map((x) => x.url);
+      setRecent(top);
+    }).catch(() => setStripCount(0));
+    return () => urls.forEach((u) => URL.revokeObjectURL(u));
   }, [load]);
 
   const act = async () => {
@@ -182,6 +190,50 @@ function DashboardBody({ userId }: { userId: string }) {
             })}
           </ul>
         )}
+      </section>
+
+      {recent.length > 0 && (
+        <section aria-labelledby="recent-title" className="mt-12">
+          <div className="flex items-end justify-between gap-3">
+            <h2 id="recent-title" className="text-3xl text-burgundy">Recent strips</h2>
+            <Link href="/strips" className="text-sm font-semibold text-cherry underline-offset-4 hover:underline">See all {stripCount ?? ""}</Link>
+          </div>
+          <ul className="no-scrollbar -mx-4 mt-4 flex snap-x gap-4 overflow-x-auto px-4 pb-3">
+            {recent.map((x, i) => (
+              <li key={x.id} className="shrink-0 snap-start">
+                <Link href="/strips" className="group block w-36 sm:w-40">
+                  <span className={`block overflow-hidden rounded-2xl border border-rose/70 bg-white p-1.5 shadow-[0_12px_30px_-18px_rgba(67,24,32,.6)] transition duration-300 group-hover:-translate-y-1 group-hover:rotate-0 ${i % 2 ? "rotate-2" : "-rotate-2"}`}>
+                    { }
+                    <img src={x.url} alt="" className="h-48 w-full rounded-xl object-cover object-top sm:h-56" />
+                  </span>
+                  <span className="mt-2 block truncate text-sm font-semibold text-burgundy">{x.title || "Photo strip"}</span>
+                  <span className="block text-xs text-ink-soft">{new Date(x.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <section aria-labelledby="new-title" className="mt-12">
+        <h2 id="new-title" className="text-3xl text-burgundy">New in the booth</h2>
+        <ul className="mt-4 grid gap-4 sm:grid-cols-3">
+          {[
+            { t: "60 filters", d: "Light & glass overlays rendered in 3D, K-style tones and retro cams.", href: "/create", c: "from-[#ffd6e6] to-[#ffe9d6]", img: "/overlays/bokeh.png" },
+            { t: "3D accessories", d: "Cowboy hats, tiaras, koala ears, aviators and a cat that takes the selfie.", href: "/create", c: "from-[#e8ddff] to-[#ffe4ef]", img: "/accessories/tiara.png" },
+            { t: "Booth settings", d: "Countdown beeps, flash, vibrate and battery saver.", href: "/profile#booth", c: "from-[#d9f2e6] to-[#fff1d6]", img: "/accessories/headphones.png" },
+          ].map((x) => (
+            <li key={x.t}>
+              <Link href={x.href} className={`group relative flex h-full flex-col overflow-hidden rounded-[22px] border border-rose/60 bg-gradient-to-br ${x.c} p-5 transition hover:-translate-y-0.5 hover:shadow-lg`}>
+                { }
+                <img src={x.img} alt="" aria-hidden className={`pointer-events-none absolute -right-6 -top-6 h-28 w-28 object-contain opacity-90 transition duration-500 group-hover:rotate-6 group-hover:scale-110 ${x.img.includes("overlays") ? "mix-blend-screen" : ""}`} />
+                <span className="relative text-xl font-semibold text-burgundy">{x.t}</span>
+                <span className="relative mt-1 pr-10 text-sm text-ink-soft">{x.d}</span>
+                <span className="relative mt-4 text-sm font-semibold text-cherry">Try it →</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
       </section>
 
       <Dialog open={!!confirm} onClose={() => setConfirm(null)} title={confirm?.action === "end" ? "End this room?" : "Leave this room?"}>

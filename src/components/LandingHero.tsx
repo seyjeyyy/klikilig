@@ -38,6 +38,11 @@ export function LandingHero() {
         <p className="mt-5 max-w-md text-lg text-ink-soft">
           Up to 5 people in different places take photos together, then keep the same photo strip.
         </p>
+        <ul className="mt-5 flex flex-wrap gap-x-5 gap-y-2 text-sm font-semibold text-burgundy">
+          {["Free to use", "No app to install", "Photos stay on your devices"].map((t) => (
+            <li key={t} className="flex items-center gap-1.5"><svg viewBox="0 0 24 24" className="h-4 w-4 text-cherry" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M5 12l5 5 9-10" /></svg>{t}</li>
+          ))}
+        </ul>
         <div className="mt-7 flex flex-col gap-3 sm:flex-row">
           <Link href="/create" className="btn btn-primary text-lg">Create a room</Link>
           <button type="button" onClick={preview} className="btn btn-secondary text-lg" aria-pressed={flipped}>
@@ -58,6 +63,8 @@ export function LandingHero() {
             ? "Sample postcard back. Ria wrote: steal your fries and pretend I didn’t. Migs wrote: hold your hand the whole movie."
             : "Sample postcard front: Greetings from two places at once."}
         />
+        { }
+        <img src="/accessories/cateye.png" alt="" aria-hidden className="pointer-events-none absolute -left-4 bottom-[6%] z-20 w-[30%] -rotate-12 drop-shadow-xl motion-safe:animate-[floaty_6s_ease-in-out_infinite]" />
         <SampleStrip className={`absolute right-[3%] top-[30%] w-[25%] rotate-6 transition-all duration-700 motion-reduce:transition-none ${flipped ? "pointer-events-none translate-y-[18%] rotate-12 opacity-0" : "opacity-100"}`} />
       </div>
     </section>

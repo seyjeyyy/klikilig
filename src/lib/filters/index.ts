@@ -9,8 +9,8 @@
 
 export type Pixels = { width: number; height: number; data: Uint8ClampedArray };
 
-type RGB = [number, number, number];
-type Op =
+export type RGB = [number, number, number];
+export type Op =
   | { t: "brightness"; v: number }
   | { t: "contrast"; v: number }
   | { t: "saturate"; v: number }
@@ -29,9 +29,21 @@ type Op =
   | { t: "gradient"; top: RGB; bottom: RGB; a: number }
   | { t: "rgbshift"; v: number }
   | { t: "scanlines"; v: number; lines: number }
-  | { t: "gamma"; v: number };
+  | { t: "gamma"; v: number }
+  | { t: "posterize"; levels: number }
+  | { t: "gradmap"; stops: RGB[] } // luminance -> colour ramp
+  | { t: "halftone"; cells: number; a: number }
+  | { t: "texture"; key: TextureKey; a: number }; // screen-blended light overlay (rendered in Blender)
 
-export type FilterCollection = "Original" | "Soft & romantic" | "Vintage film" | "Black & white" | "Color & mood" | "Creative effects" | "Pop & party" | "Seasons";
+export type FilterCollection = "Original" | "Soft & romantic" | "Clean & K-style" | "Light & glass" | "Vintage film" | "Retro cam" | "Black & white" | "Color & mood" | "Creative effects" | "Pop & party" | "Seasons";
+
+/** Light overlays in /public/overlays/<key>.png (black = no effect, screen blend). */
+export const TEXTURE_KEYS = ["prism", "bokeh", "flare", "burn", "rainbow", "stars"] as const;
+export type TextureKey = (typeof TEXTURE_KEYS)[number];
+const TEXTURES = new Map<TextureKey, Pixels>();
+/** Register decoded overlay pixels (browser loader in ./textures). Missing textures are skipped. */
+export function registerTexture(key: TextureKey, px: Pixels) { TEXTURES.set(key, px); }
+export function hasTexture(key: TextureKey) { return TEXTURES.has(key); }
 
 export type FilterDef = { id: string; name: string; collection: FilterCollection; ops: Op[] };
 
@@ -51,6 +63,21 @@ export const FILTERS: FilterDef[] = [
   { id: "dreamy", name: "Dreamy", collection: "Soft & romantic", ops: [{ t: "bloom", v: 0.5, r: 0.025 }, { t: "brightness", v: 0.05 }, { t: "saturate", v: 0.92 }, { t: "lift", v: 0.04 }] },
   { id: "golden-hour", name: "Golden Hour", collection: "Soft & romantic", ops: [{ t: "matrix", m: [1.12, 0, 0, 0.02, 0, 1.02, 0, 0, 0, 0, 0.8, 0] }, { t: "tint", c: hex("#ffae42"), a: 0.15 }, { t: "vignette", v: 0.25 }] },
 
+  // Clean & K-style
+  { id: "milk", name: "Milk", collection: "Clean & K-style", ops: [{ t: "lift", v: 0.06 }, { t: "contrast", v: 0.92 }, { t: "saturate", v: 0.82 }, { t: "brightness", v: 0.07 }, { t: "tint", c: hex("#fff5ee"), a: 0.2 }] },
+  { id: "latte", name: "Latte", collection: "Clean & K-style", ops: [{ t: "matrix", m: [1.04, 0, 0, 0.02, 0, 1.0, 0, 0.01, 0, 0, 0.86, 0] }, { t: "saturate", v: 0.78 }, { t: "tint", c: hex("#d9b48f"), a: 0.24 }, { t: "lift", v: 0.05 }] },
+  { id: "seoul", name: "Seoul", collection: "Clean & K-style", ops: [{ t: "split", shadow: hex("#3d5a80"), highlight: hex("#ffe5ec"), a: 0.2 }, { t: "brightness", v: 0.05 }, { t: "contrast", v: 0.94 }, { t: "saturate", v: 0.9 }] },
+  { id: "honey", name: "Honey", collection: "Clean & K-style", ops: [{ t: "tint", c: hex("#ffc65c"), a: 0.28 }, { t: "brightness", v: 0.03 }, { t: "saturate", v: 1.12 }, { t: "vignette", v: 0.22 }] },
+  { id: "glass-skin", name: "Glass Skin", collection: "Clean & K-style", ops: [{ t: "bloom", v: 0.6, r: 0.012 }, { t: "brightness", v: 0.05 }, { t: "tint", c: hex("#ffd9d3"), a: 0.16 }, { t: "contrast", v: 1.05 }] },
+
+  // Light & glass (overlays rendered in Blender: blender/klikilig_overlays.py)
+  { id: "prism", name: "Prism", collection: "Light & glass", ops: [{ t: "saturate", v: 1.08 }, { t: "contrast", v: 1.04 }, { t: "split", shadow: hex("#4a3a8f"), highlight: hex("#fff1e0"), a: 0.1 }, { t: "texture", key: "prism", a: 0.85 }] },
+  { id: "bokeh", name: "Bokeh", collection: "Light & glass", ops: [{ t: "saturate", v: 0.9 }, { t: "tint", c: hex("#ffd6e6"), a: 0.16 }, { t: "bloom", v: 0.3, r: 0.02 }, { t: "texture", key: "bokeh", a: 0.8 }] },
+  { id: "sun-flare", name: "Sun Flare", collection: "Light & glass", ops: [{ t: "matrix", m: [1.1, 0, 0, 0.03, 0, 1.02, 0, 0.01, 0, 0, 0.84, 0] }, { t: "contrast", v: 1.06 }, { t: "texture", key: "flare", a: 0.9 }] },
+  { id: "film-burn", name: "Film Burn", collection: "Light & glass", ops: [{ t: "saturate", v: 0.88 }, { t: "lift", v: 0.06 }, { t: "grain", v: 0.05 }, { t: "texture", key: "burn", a: 0.9 }] },
+  { id: "rainbow", name: "Rainbow", collection: "Light & glass", ops: [{ t: "saturate", v: 1.25 }, { t: "brightness", v: 0.04 }, { t: "contrast", v: 0.95 }, { t: "texture", key: "rainbow", a: 0.75 }] },
+  { id: "starry", name: "Starry", collection: "Light & glass", ops: [{ t: "brightness", v: -0.04 }, { t: "tint", c: hex("#2a2f6b"), a: 0.2 }, { t: "contrast", v: 1.08 }, { t: "texture", key: "stars", a: 0.95 }] },
+
   // Vintage film
   { id: "film-90", name: "Film 90", collection: "Vintage film", ops: [{ t: "split", shadow: hex("#2f6b55"), highlight: hex("#ffe2b0"), a: 0.15 }, { t: "contrast", v: 1.08 }, { t: "saturate", v: 0.9 }, { t: "lift", v: 0.04 }, { t: "grain", v: 0.07 }] },
   { id: "disposable", name: "Disposable", collection: "Vintage film", ops: [{ t: "saturate", v: 1.25 }, { t: "contrast", v: 1.15 }, { t: "tint", c: hex("#ffe08a"), a: 0.1 }, { t: "vignette", v: 0.45 }, { t: "grain", v: 0.11 }] },
@@ -59,20 +86,24 @@ export const FILTERS: FilterDef[] = [
   { id: "faded", name: "Faded", collection: "Vintage film", ops: [{ t: "saturate", v: 0.65 }, { t: "contrast", v: 0.82 }, { t: "lift", v: 0.13 }] },
   { id: "cinema", name: "Cinema", collection: "Vintage film", ops: [{ t: "split", shadow: hex("#14706f"), highlight: hex("#ff9a4d"), a: 0.3 }, { t: "contrast", v: 1.12 }, { t: "saturate", v: 0.95 }] },
 
+  // Retro cam
+  { id: "ccd", name: "CCD 2005", collection: "Retro cam", ops: [{ t: "matrix", m: [0.95, 0, 0, 0, 0, 1.02, 0, 0.01, 0, 0, 1.08, 0.02] }, { t: "saturate", v: 1.18 }, { t: "contrast", v: 1.1 }, { t: "bloom", v: 0.3, r: 0.01 }, { t: "grain", v: 0.05 }] },
+  { id: "super-8", name: "Super 8", collection: "Retro cam", ops: [{ t: "matrix", m: [1.08, 0.04, 0, 0.02, 0, 0.98, 0, 0, 0, 0, 0.8, 0] }, { t: "saturate", v: 0.9 }, { t: "lift", v: 0.06 }, { t: "leak", c: hex("#ff8a3d"), a: 0.3, angle: Math.PI }, { t: "vignette", v: 0.6 }, { t: "grain", v: 0.14 }] },
+  { id: "thermal", name: "Thermal", collection: "Retro cam", ops: [{ t: "gradmap", stops: [hex("#0b0033"), hex("#5a00a0"), hex("#e0204a"), hex("#ff9a00"), hex("#fff35c")] }] },
+  { id: "night-vision", name: "Night Vision", collection: "Retro cam", ops: [{ t: "contrast", v: 1.2 }, { t: "gradmap", stops: [hex("#001a05"), hex("#18c95a"), hex("#e8ffe8")] }, { t: "scanlines", v: 0.1, lines: 200 }, { t: "vignette", v: 0.55 }, { t: "grain", v: 0.1 }] },
+  { id: "pop-art", name: "Pop Art", collection: "Retro cam", ops: [{ t: "saturate", v: 1.6 }, { t: "contrast", v: 1.2 }, { t: "posterize", levels: 4 }] },
+  { id: "halftone", name: "Halftone", collection: "Retro cam", ops: [{ t: "saturate", v: 1.2 }, { t: "contrast", v: 1.1 }, { t: "halftone", cells: 64, a: 0.9 }] },
+
   // Black & white
   { id: "classic-mono", name: "Classic Mono", collection: "Black & white", ops: [{ t: "mono" }] },
   { id: "noir", name: "Noir", collection: "Black & white", ops: [{ t: "mono" }, { t: "contrast", v: 1.5 }, { t: "vignette", v: 0.55 }] },
-  { id: "soft-gray", name: "Soft Gray", collection: "Black & white", ops: [{ t: "mono" }, { t: "contrast", v: 0.78 }, { t: "lift", v: 0.06 }] },
   { id: "silver", name: "Silver", collection: "Black & white", ops: [{ t: "mono" }, { t: "contrast", v: 1.1 }, { t: "brightness", v: 0.05 }, { t: "tint", c: hex("#d9e6f2"), a: 0.14 }] },
   { id: "matte", name: "Matte", collection: "Black & white", ops: [{ t: "mono" }, { t: "contrast", v: 0.9 }, { t: "lift", v: 0.2 }] },
   { id: "high-contrast", name: "High Contrast", collection: "Black & white", ops: [{ t: "mono" }, { t: "contrast", v: 2.0 }] },
 
   // Color & mood
-  { id: "sakura", name: "Sakura", collection: "Color & mood", ops: [{ t: "split", shadow: hex("#7a3b5a"), highlight: hex("#ffc6dc"), a: 0.25 }, { t: "brightness", v: 0.04 }, { t: "tint", c: hex("#ffc0d9"), a: 0.12 }] },
   { id: "sunset", name: "Sunset", collection: "Color & mood", ops: [{ t: "saturate", v: 1.1 }, { t: "gradient", top: hex("#ff8a3d"), bottom: hex("#7b3fa0"), a: 0.28 }] },
   { id: "ocean", name: "Ocean", collection: "Color & mood", ops: [{ t: "matrix", m: [0.85, 0, 0, 0, 0, 1.03, 0, 0.01, 0, 0, 1.15, 0.03] }, { t: "tint", c: hex("#3ba7d1"), a: 0.12 }] },
-  { id: "mint", name: "Mint", collection: "Color & mood", ops: [{ t: "saturate", v: 0.92 }, { t: "tint", c: hex("#a8f0cf"), a: 0.22 }, { t: "brightness", v: 0.02 }] },
-  { id: "berry", name: "Berry", collection: "Color & mood", ops: [{ t: "saturate", v: 1.12 }, { t: "contrast", v: 1.06 }, { t: "tint", c: hex("#a0275a"), a: 0.2 }] },
   { id: "neon", name: "Neon", collection: "Color & mood", ops: [{ t: "saturate", v: 1.8 }, { t: "contrast", v: 1.2 }, { t: "split", shadow: hex("#3a00ff"), highlight: hex("#ff2bd6"), a: 0.22 }] },
 
   // Creative effects
@@ -92,17 +123,15 @@ export const FILTERS: FilterDef[] = [
   { id: "glow", name: "Glow", collection: "Pop & party", ops: [{ t: "bloom", v: 0.9, r: 0.04 }, { t: "brightness", v: 0.08 }, { t: "tint", c: hex("#fff3c4"), a: 0.12 }] },
 
   // Seasons
-  { id: "pasko", name: "Pasko", collection: "Seasons", ops: [{ t: "split", shadow: hex("#1f6b3a"), highlight: hex("#ff5a5a"), a: 0.28 }, { t: "tint", c: hex("#ffd27a"), a: 0.08 }, { t: "vignette", v: 0.3 }] },
-  { id: "tag-ulan", name: "Tag-ulan", collection: "Seasons", ops: [{ t: "saturate", v: 0.6 }, { t: "contrast", v: 0.9 }, { t: "tint", c: hex("#7aa6c2"), a: 0.25 }, { t: "gradient", top: hex("#5d6f7f"), bottom: hex("#b9c8d3"), a: 0.18 }] },
+  { id: "lantern", name: "Lantern", collection: "Seasons", ops: [{ t: "split", shadow: hex("#5a2a14"), highlight: hex("#ffd27a"), a: 0.26 }, { t: "tint", c: hex("#ffb347"), a: 0.14 }, { t: "vignette", v: 0.32 }] },
   { id: "autumn", name: "Autumn", collection: "Seasons", ops: [{ t: "matrix", m: [1.1, 0.05, 0, 0.02, 0, 0.95, 0, 0, 0, 0, 0.75, 0] }, { t: "tint", c: hex("#c8642a"), a: 0.22 }, { t: "saturate", v: 1.1 }] },
-  { id: "winter", name: "Winter", collection: "Seasons", ops: [{ t: "saturate", v: 0.7 }, { t: "tint", c: hex("#cfe6ff"), a: 0.3 }, { t: "brightness", v: 0.06 }] },
   { id: "summer", name: "Summer", collection: "Seasons", ops: [{ t: "saturate", v: 1.3 }, { t: "brightness", v: 0.06 }, { t: "gradient", top: hex("#ffd23d"), bottom: hex("#33c4ff"), a: 0.22 }] },
   { id: "midnight", name: "Midnight", collection: "Seasons", ops: [{ t: "brightness", v: -0.08 }, { t: "tint", c: hex("#1b2a6b"), a: 0.32 }, { t: "contrast", v: 1.15 }, { t: "vignette", v: 0.5 }] },
 ];
 
 export const FILTER_IDS = FILTERS.map((f) => f.id);
 export const FILTER_BY_ID = new Map(FILTERS.map((f) => [f.id, f]));
-export const COLLECTIONS: FilterCollection[] = ["Soft & romantic", "Vintage film", "Black & white", "Color & mood", "Creative effects", "Pop & party", "Seasons"];
+export const COLLECTIONS: FilterCollection[] = ["Soft & romantic", "Clean & K-style", "Light & glass", "Vintage film", "Retro cam", "Black & white", "Color & mood", "Creative effects", "Pop & party", "Seasons"];
 
 export function getFilter(id: string): FilterDef {
   return FILTER_BY_ID.get(id) ?? FILTERS[0];
@@ -121,6 +150,7 @@ export function mulberry32(seed: number) {
 }
 
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
+const smooth = (e0: number, e1: number, x: number) => { const t = clamp01((x - e0) / (e1 - e0)); return t * t * (3 - 2 * t); };
 const LUMA = (r: number, g: number, b: number) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
 
 /** Box blur on a float RGB buffer (3 passes ≈ gaussian). */
@@ -346,6 +376,60 @@ function runOp(op: Op, buf: Float32Array, w: number, h: number, rand: () => numb
         }
       }
       return out;
+    }
+    case "posterize": {
+      const L = op.levels - 1;
+      for (let i = 0; i < n * 3; i++) buf[i] = Math.floor(clamp01(buf[i]) * L + 0.5) / L;
+      return buf;
+    }
+    case "gradmap": {
+      const st = op.stops, segs = st.length - 1;
+      for (let i = 0; i < n; i++) {
+        const f = clamp01(LUMA(buf[i * 3], buf[i * 3 + 1], buf[i * 3 + 2])) * segs;
+        for (let c = 0; c < 3; c++) {
+          let v = st[0][c];
+          for (let k = 0; k < segs; k++) { const t = clamp01(f - k); v = v + (st[k + 1][c] - v) * t; }
+          buf[i * 3 + c] = v;
+        }
+      }
+      return buf;
+    }
+    case "halftone": {
+      const cs = w / op.cells;
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const qx = x + 0.5, qy = y + 0.5;
+          const ccx = (Math.floor(qx / cs) + 0.5) * cs, ccy = (Math.floor(qy / cs) + 0.5) * cs;
+          const d = Math.sqrt((qx - ccx) ** 2 + (qy - ccy) ** 2) / (cs * 0.5);
+          const i = (y * w + x) * 3;
+          const l = clamp01(LUMA(buf[i], buf[i + 1], buf[i + 2]));
+          const r = Math.sqrt(1 - l) * 1.05;
+          const ink = 1 - smooth(r - 0.12, r + 0.12, d);
+          for (let c = 0; c < 3; c++) {
+            const v = clamp01(buf[i + c]);
+            const res = (Math.min(1, v * 1.12 + 0.06)) * (1 - ink) + v * 0.22 * ink;
+            buf[i + c] = v + (res - v) * op.a;
+          }
+        }
+      }
+      return buf;
+    }
+    case "texture": {
+      const tex = TEXTURES.get(op.key);
+      if (!tex) return buf;
+      const sx = tex.width / w, sy = tex.height / h;
+      for (let y = 0; y < h; y++) {
+        const ty = Math.min(tex.height - 1, Math.floor((y + 0.5) * sy));
+        for (let x = 0; x < w; x++) {
+          const tx = Math.min(tex.width - 1, Math.floor((x + 0.5) * sx));
+          const ti = (ty * tex.width + tx) * 4, i = (y * w + x) * 3;
+          for (let c = 0; c < 3; c++) {
+            const v = clamp01(buf[i + c]);
+            buf[i + c] = 1 - (1 - v) * (1 - (tex.data[ti + c] / 255) * op.a);
+          }
+        }
+      }
+      return buf;
     }
     case "scanlines":
       for (let y = 0; y < h; y++) {

@@ -10,7 +10,7 @@ const STICKER_PACKS: { id: string; label: string; items: string[] }[] = [
   { id: "food", label: "Food", items: ["🍓", "☕", "🧋", "🍰", "🍩", "🍕", "🍜", "🍦", "🍫", "🥟"] },
   { id: "seasons", label: "Seasons", items: ["🎄", "⛄", "❄️", "🎅", "🌙", "🎃", "🌷", "🍂", "🌈", "☔"] },
 ];
-const LABELS = ["kilig!", "miss you", "love you", "besties", "sana all", "ingat", "happy bday!", "Merry Christmas", "barkada", "forever"];
+const LABELS = ["kilig!", "miss you", "love you", "besties", "sana all", "ingat", "ikaw lang", "tara g!", "barkada", "forever"];
 const LABEL_COLORS = ["#B31936", "#E0457B", "#7B61FF", "#1F6B3A", "#F08A24", "#1D3557"];
 const INKS = ["#B31936", "#431820", "#FFFFFF", "#E8B84A", "#4CC9F0", "#3DDC97"];
 const TEXT_COLORS = ["", "#431820", "#B31936", "#FFFFFF", "#111111", "#1F4D3A", "#3B2A5A"];

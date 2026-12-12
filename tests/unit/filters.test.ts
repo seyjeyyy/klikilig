@@ -14,23 +14,27 @@ const diff = (a: Pixels, b: Pixels) => { let d = 0; for (let i = 0; i < a.data.l
 const isGray = (p: Pixels) => { for (let i = 0; i < p.data.length; i += 4) if (Math.abs(p.data[i] - p.data[i + 1]) > 2 || Math.abs(p.data[i + 1] - p.data[i + 2]) > 2) return false; return true; };
 
 describe("filters", () => {
-  it("has Original plus exactly 42 filters across 7 collections of 6", () => {
+  it("has Original plus 53 filters across 10 collections", () => {
     expect(FILTERS[0].id).toBe("original");
-    expect(FILTERS.length).toBe(43);
-    expect(new Set(FILTER_IDS).size).toBe(43);
-    for (const c of COLLECTIONS) expect(FILTERS.filter((f) => f.collection === c).length).toBe(6);
+    expect(FILTERS.length).toBe(54);
+    expect(new Set(FILTER_IDS).size).toBe(54);
+    expect(COLLECTIONS.length).toBe(10);
+    for (const c of COLLECTIONS) expect(FILTERS.filter((f) => f.collection === c).length).toBeGreaterThanOrEqual(3);
   });
 
   it("names match the spec", () => {
     const names = FILTERS.slice(1).map((f) => f.name);
     expect(names).toEqual([
       "Rose", "Peach", "Lavender", "Cream", "Dreamy", "Golden Hour",
+      "Milk", "Latte", "Seoul", "Honey", "Glass Skin",
+      "Prism", "Bokeh", "Sun Flare", "Film Burn", "Rainbow", "Starry",
       "Film 90", "Disposable", "Polaroid", "Sepia", "Faded", "Cinema",
-      "Classic Mono", "Noir", "Soft Gray", "Silver", "Matte", "High Contrast",
-      "Sakura", "Sunset", "Ocean", "Mint", "Berry", "Neon",
+      "CCD 2005", "Super 8", "Thermal", "Night Vision", "Pop Art", "Halftone",
+      "Classic Mono", "Noir", "Silver", "Matte", "High Contrast",
+      "Sunset", "Ocean", "Neon",
       "VHS", "Grain", "Duotone", "Pixel", "Fisheye", "Light Leak",
       "Candy", "Bubblegum", "Y2K", "Disco", "Comic", "Glow",
-      "Pasko", "Tag-ulan", "Autumn", "Winter", "Summer", "Midnight",
+      "Lantern", "Autumn", "Summer", "Midnight",
     ]);
   });
 
@@ -54,7 +58,7 @@ describe("filters", () => {
 
   it("monochrome filters produce gray output", () => {
     const src = sample();
-    for (const id of ["classic-mono", "noir", "soft-gray", "high-contrast"]) expect(isGray(applyFilter(src, id, 100, 1)), id).toBe(true);
+    for (const id of ["classic-mono", "noir", "high-contrast"]) expect(isGray(applyFilter(src, id, 100, 1)), id).toBe(true);
   });
 
   it("Matte raises blacks", () => {

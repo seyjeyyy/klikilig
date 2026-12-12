@@ -23,7 +23,7 @@ export const LAYOUTS: { id: Layout; label: string; hint: string; shots: number }
 export const FRAMES = [
   { id: "cream", label: "Cream" }, { id: "film", label: "Film" }, { id: "lace", label: "Lace" }, { id: "gingham", label: "Gingham" },
   { id: "floral", label: "Floral" }, { id: "kawaii", label: "Kawaii" }, { id: "polka", label: "Polka" }, { id: "starry", label: "Starry night" },
-  { id: "sunset", label: "Sunset" }, { id: "pasko", label: "Pasko" }, { id: "birthday", label: "Birthday" }, { id: "neon", label: "Neon" },
+  { id: "sunset", label: "Sunset" }, { id: "sakura", label: "Sakura" }, { id: "clouds", label: "Cloud nine" }, { id: "neon", label: "Neon" },
   { id: "noir", label: "Noir" }, { id: "kraft", label: "Kraft paper" }, { id: "mint", label: "Mint" },
 ] as const;
 export type FrameStyle = (typeof FRAMES)[number]["id"];
@@ -350,28 +350,26 @@ function drawTheme(ctx: CanvasRenderingContext2D, W: number, H: number, frame: F
       ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
       ctx.restore(); return { ink: "#fffaf3", accent: "#fff1a8", empty: "#ffd2c2", emptyInk: "#7b2f45" };
     }
-    case "pasko": {
-      ctx.fillStyle = "#9e1b2c"; ctx.fillRect(0, 0, W, H);
-      ctx.strokeStyle = "rgba(255,255,255,0.85)"; ctx.lineWidth = W * 0.003;
-      for (let i = 0; i < 46; i++) {
-        const x = r() * W, y = r() * H, s = W * (0.01 + r() * 0.012);
-        for (let k = 0; k < 3; k++) { const a = (k / 3) * Math.PI; ctx.beginPath(); ctx.moveTo(x - Math.cos(a) * s, y - Math.sin(a) * s); ctx.lineTo(x + Math.cos(a) * s, y + Math.sin(a) * s); ctx.stroke(); }
-      }
-      ctx.fillStyle = "#1f6b3a";
-      ctx.fillRect(0, 0, W, W * 0.025); ctx.fillRect(0, H - W * 0.025, W, W * 0.025);
-      ctx.restore(); return { ink: "#fff6e6", accent: "#ffd86b", empty: "#c24a58", emptyInk: "#fff6e6" };
+    case "sakura": {
+      const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, "#fff0f4"); g.addColorStop(1, "#ffd6e3");
+      ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+      const petal = (x: number, y: number, s: number, rot: number, color: string) => {
+        ctx.save(); ctx.translate(x, y); ctx.rotate(rot); ctx.fillStyle = color;
+        ctx.beginPath(); ctx.moveTo(0, -s); ctx.bezierCurveTo(s * 0.9, -s * 0.6, s * 0.7, s * 0.6, 0, s);
+        ctx.bezierCurveTo(-s * 0.7, s * 0.6, -s * 0.9, -s * 0.6, 0, -s); ctx.fill(); ctx.restore();
+      };
+      for (let i = 0; i < 90; i++) petal(r() * W, r() * H, W * (0.008 + r() * 0.012), r() * Math.PI * 2, ["#ffb7cb", "#ff9eb8", "#ffd1dd", "#f78fb0"][i % 4]);
+      ctx.restore(); return { ...light, ink: "#7a2846", accent: "#e0457b" };
     }
-    case "birthday": {
-      ctx.fillStyle = "#fffaf0"; ctx.fillRect(0, 0, W, H);
-      const colors = ["#ff6b8b", "#ffc145", "#4cc9f0", "#7b61ff", "#3ddc97"];
-      for (let i = 0; i < 140; i++) {
-        ctx.save();
-        ctx.translate(r() * W, r() * H); ctx.rotate(r() * Math.PI);
-        ctx.fillStyle = colors[i % colors.length];
-        ctx.fillRect(-W * 0.006, -W * 0.002, W * 0.012, W * 0.004);
-        ctx.restore();
+    case "clouds": {
+      const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, "#bfe3ff"); g.addColorStop(1, "#f3e8ff");
+      ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = "rgba(255,255,255,0.85)";
+      for (let i = 0; i < 26; i++) {
+        const x = r() * W, y = r() * H, s = W * (0.03 + r() * 0.04);
+        ctx.beginPath(); ctx.arc(x, y, s, 0, Math.PI * 2); ctx.arc(x + s * 0.9, y + s * 0.15, s * 0.75, 0, Math.PI * 2); ctx.arc(x - s * 0.9, y + s * 0.2, s * 0.65, 0, Math.PI * 2); ctx.fill();
       }
-      ctx.restore(); return { ...light, ink: "#3b2a5a", accent: "#ff4f7b" };
+      ctx.restore(); return { ...light, ink: "#3b4a7a", accent: "#7b61ff" };
     }
     case "neon": {
       ctx.fillStyle = "#0b0712"; ctx.fillRect(0, 0, W, H);

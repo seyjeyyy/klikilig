@@ -38,6 +38,8 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
     <html lang="en" className={`${serif.variable} ${sans.variable} ${hand.variable} ${script.variable} ${display.variable} ${round.variable} ${mono.variable}`} suppressHydrationWarning>
       <body className="paper antialiased">
         <AuthFragmentHandler />
+        {/* Apply the "reduce motion" device preference before paint. */}
+        <script dangerouslySetInnerHTML={{ __html: `try{if(JSON.parse(localStorage.getItem("kl_prefs")||"{}").reduceMotion)document.documentElement.classList.add("reduce-motion")}catch(e){}` }} />
         {children}
       </body>
     </html>

@@ -1,9 +1,10 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ACCESSORIES, ACCESSORY_GROUPS, DEMO_POSE, drawAccessory, clearGroup, parseAccessories, toggleAccessory, type AccessoryGroup, type AccessoryId } from "@/lib/booth/accessories";
+import { ACCESSORIES, ACCESSORY_GROUPS, DEMO_POSE, drawAccessory, clearGroup, isSpriteAccessory, loadAccessorySprites, parseAccessories, toggleAccessory, type AccessoryGroup, type AccessoryId } from "@/lib/booth/accessories";
 import { drawCover } from "@/lib/booth/compose";
 import type { EffectsState } from "@/lib/booth/effects";
-import { applyFilter, COLLECTIONS, FILTERS } from "@/lib/filters";
+import { applyFilter, COLLECTIONS, FILTERS, getFilter, type FilterCollection } from "@/lib/filters";
+import { loadFilterTextures } from "@/lib/filters/textures";
 
 const TW = 60, TH = 80;
 
@@ -26,20 +27,52 @@ function sampleSource(video: HTMLVideoElement | null, mirror: boolean): ImageDat
 function useThumbnails(video: HTMLVideoElement | null, mirror: boolean, refreshKey: number) {
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
   useEffect(() => {
-    const src = sampleSource(video, mirror);
-    const c = document.createElement("canvas");
-    c.width = TW; c.height = TH;
-    const ctx = c.getContext("2d")!;
-    const out: Record<string, string> = {};
-    for (const f of FILTERS) {
-      const r = applyFilter({ width: TW, height: TH, data: src.data }, f.id, 100, 7);
-      ctx.putImageData(new ImageData(new Uint8ClampedArray(r.data), TW, TH), 0, 0);
-      out[f.id] = c.toDataURL("image/jpeg", 0.8);
-    }
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- thumbnails come from the live <video> (external system)
-    setThumbs(out);
+    let cancelled = false;
+    let idle = 0;
+    void loadFilterTextures().then(() => {
+      if (cancelled) return;
+      const src = sampleSource(video, mirror);
+      const c = document.createElement("canvas");
+      c.width = TW; c.height = TH;
+      const ctx = c.getContext("2d")!;
+      const out: Record<string, string> = {};
+      // Render in small batches so opening the tray never blocks the camera preview.
+      let i = 0;
+      const step = () => {
+        if (cancelled) return;
+        const end = Math.min(FILTERS.length, i + 8);
+        for (; i < end; i++) {
+          const f = FILTERS[i];
+          const r = applyFilter({ width: TW, height: TH, data: src.data }, f.id, 100, 7);
+          ctx.putImageData(new ImageData(new Uint8ClampedArray(r.data), TW, TH), 0, 0);
+          out[f.id] = c.toDataURL("image/jpeg", 0.8);
+        }
+        setThumbs({ ...out });
+        if (i < FILTERS.length) idle = window.setTimeout(step, 16);
+      };
+      step();
+    });
+    return () => { cancelled = true; clearTimeout(idle); };
   }, [video, mirror, refreshKey]);
   return thumbs;
+}
+
+const FAV_KEY = "klikilig:fav-filters";
+function useFavorites() {
+  const [favs, setFavs] = useState<string[]>([]);
+  useEffect(() => {
+    try {
+      const v = JSON.parse(localStorage.getItem(FAV_KEY) ?? "[]");
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- read once from localStorage (external system)
+      if (Array.isArray(v)) setFavs(v.filter((id) => typeof id === "string" && FILTERS.some((f) => f.id === id)));
+    } catch { /* ignore */ }
+  }, []);
+  const toggle = (id: string) => setFavs((cur) => {
+    const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
+    try { localStorage.setItem(FAV_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+    return next;
+  });
+  return { favs, toggle };
 }
 
 type FilterProps = {
@@ -56,6 +89,11 @@ type FilterProps = {
   partnerFilterName?: string;
 };
 
+const Icon = ({ d, className = "h-4 w-4" }: { d: string; className?: string }) => (
+  <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={d} /></svg>
+);
+const HEART = "M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z";
+
 export function FilterTray(p: FilterProps) {
   const [refreshKey, setRefreshKey] = useState(0);
   useEffect(() => {
@@ -64,22 +102,82 @@ export function FilterTray(p: FilterProps) {
     return () => clearTimeout(t);
   }, [p.video]);
   const thumbs = useThumbnails(p.video, p.mirror, refreshKey);
-  const original = FILTERS[0];
+  const { favs, toggle } = useFavorites();
+  const current = getFilter(p.filterId);
+  const [view, setView] = useState<"All" | "Favorites" | FilterCollection>("All");
+  const stripRef = useRef<HTMLDivElement>(null);
+
+  const groups = useMemo(() => {
+    if (view === "Favorites") return [{ name: "Favorites", items: FILTERS.filter((f) => favs.includes(f.id)) }];
+    if (view !== "All") return [{ name: view, items: FILTERS.filter((f) => f.collection === view) }];
+    return [{ name: "", items: [FILTERS[0]] }, ...COLLECTIONS.map((c) => ({ name: c, items: FILTERS.filter((f) => f.collection === c) }))];
+  }, [view, favs]);
+  const ordered = useMemo(() => groups.flatMap((g) => g.items), [groups]);
+
+  // Keep the selected filter in view when it changes (prev/next, shuffle, partner picks).
+  const scrolledOnce = useRef(false);
+  useEffect(() => {
+    const strip = stripRef.current;
+    const el = strip?.querySelector<HTMLElement>(`[data-filter="${p.filterId}"]`);
+    if (!strip || !el) return;
+    const left = el.getBoundingClientRect().left - strip.getBoundingClientRect().left + strip.scrollLeft - strip.clientWidth / 2 + el.offsetWidth / 2;
+    strip.scrollTo({ left, behavior: scrolledOnce.current ? "smooth" : "auto" });
+    scrolledOnce.current = true;
+  }, [p.filterId, view]);
+
+  const step = (dir: 1 | -1) => {
+    const list = ordered.length ? ordered : FILTERS;
+    const i = list.findIndex((f) => f.id === p.filterId);
+    p.onFilter(list[(i + dir + list.length) % list.length].id);
+  };
+  const shuffle = () => {
+    const pool = FILTERS.slice(1).filter((f) => f.id !== p.filterId);
+    p.onFilter(pool[Math.floor(Math.random() * pool.length)].id);
+  };
+  const isFav = favs.includes(current.id);
+  const chips: ("All" | "Favorites" | FilterCollection)[] = ["All", ...(favs.length ? ["Favorites" as const] : []), ...COLLECTIONS];
+
   return (
     <div>
-      <div className="no-scrollbar -mx-1 flex snap-x gap-4 overflow-x-auto px-1 pb-2" role="radiogroup" aria-label="Filters">
-        {[{ name: "", items: [original] }, ...COLLECTIONS.map((c) => ({ name: c, items: FILTERS.filter((f) => f.collection === c) }))].map((group) => (
+      <div className="mb-3 flex items-center gap-2">
+        <button type="button" onClick={() => step(-1)} disabled={p.disabled} aria-label="Previous filter" className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-white text-burgundy shadow-sm transition hover:bg-blush active:scale-95 disabled:opacity-40"><Icon d="M15 6l-6 6 6 6" /></button>
+        <div className="min-w-0 flex-1 text-center" aria-live="polite">
+          <p className="truncate text-lg font-bold leading-tight text-burgundy">{current.name}</p>
+          <p className="truncate text-[11px] font-semibold uppercase tracking-wider text-ink-soft">{current.id === "original" ? "No filter" : current.collection}</p>
+        </div>
+        <button type="button" onClick={() => step(1)} disabled={p.disabled} aria-label="Next filter" className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-white text-burgundy shadow-sm transition hover:bg-blush active:scale-95 disabled:opacity-40"><Icon d="M9 6l6 6-6 6" /></button>
+        <span className="mx-1 h-6 w-px bg-rose" aria-hidden />
+        <button type="button" onClick={shuffle} disabled={p.disabled} aria-label="Surprise me" title="Surprise me" className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-white text-burgundy shadow-sm transition hover:bg-blush active:scale-95 disabled:opacity-40"><Icon d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5" /></button>
+        <button type="button" onClick={() => toggle(current.id)} disabled={current.id === "original"} aria-pressed={isFav} aria-label={isFav ? "Remove from favorites" : "Add to favorites"} title="Favorite"
+          className={`grid h-10 w-10 shrink-0 place-items-center rounded-full shadow-sm transition active:scale-95 disabled:opacity-40 ${isFav ? "bg-cherry text-white" : "bg-white text-burgundy hover:bg-blush"}`}>
+          <svg viewBox="0 0 24 24" className="h-4 w-4" fill={isFav ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden><path d={HEART} /></svg>
+        </button>
+      </div>
+
+      <div className="no-scrollbar -mx-1 mb-2 flex gap-1.5 overflow-x-auto px-1 pb-1" role="tablist" aria-label="Filter collections">
+        {chips.map((c) => (
+          <button key={c} type="button" role="tab" aria-selected={view === c} onClick={() => setView(c)}
+            className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold transition ${view === c ? "bg-burgundy text-cream" : "bg-white/80 text-ink hover:bg-white"}`}>
+            {c === "Favorites" ? <span className="inline-flex items-center gap-1"><svg viewBox="0 0 24 24" className="h-3 w-3" fill="currentColor" aria-hidden><path d={HEART} /></svg>{favs.length}</span> : c}
+          </button>
+        ))}
+      </div>
+
+      <div ref={stripRef} className="no-scrollbar -mx-1 flex snap-x gap-4 overflow-x-auto scroll-smooth px-1 pb-2" role="radiogroup" aria-label="Filters">
+        {groups.map((group) => (
           <div key={group.name || "orig"} className="flex shrink-0 snap-start flex-col">
-            <span className="mb-1 h-4 text-[11px] font-semibold uppercase tracking-wider text-ink-soft">{group.name}</span>
+            {view === "All" && <span className="mb-1 h-4 text-[11px] font-semibold uppercase tracking-wider text-ink-soft">{group.name}</span>}
             <div className="flex gap-2">
+              {group.items.length === 0 && <p className="py-6 text-sm text-ink-soft">Tap the heart on a filter to save it here.</p>}
               {group.items.map((f) => {
                 const selected = f.id === p.filterId;
                 return (
-                  <button key={f.id} role="radio" aria-checked={selected} disabled={p.disabled} onClick={() => p.onFilter(f.id)}
-                    className={`flex w-[64px] shrink-0 flex-col items-center gap-1 rounded-xl p-1 text-[11px] leading-tight ${selected ? "bg-cherry text-white" : "text-burgundy hover:bg-blush"}`}>
-                    <span className={`block h-[72px] w-[54px] overflow-hidden rounded-lg border-2 ${selected ? "border-white" : "border-transparent"}`}>
-                      {thumbs[f.id] ? <img src={thumbs[f.id]} alt="" className="h-full w-full object-cover" /> : <span className="block h-full w-full bg-rose/40" />}
+                  <button key={f.id} data-filter={f.id} role="radio" aria-checked={selected} disabled={p.disabled} onClick={() => p.onFilter(f.id)}
+                    className={`group relative flex w-[68px] shrink-0 flex-col items-center gap-1 rounded-xl p-1 text-[11px] font-medium leading-tight transition ${selected ? "bg-cherry text-white shadow-md" : "text-burgundy hover:bg-blush"}`}>
+                    <span className={`block h-[76px] w-[57px] overflow-hidden rounded-lg border-2 transition ${selected ? "border-white" : "border-transparent group-hover:scale-[1.03]"}`}>
+                      {thumbs[f.id] ? <img src={thumbs[f.id]} alt="" className="h-full w-full object-cover" /> : <span className="block h-full w-full animate-pulse bg-rose/40" />}
                     </span>
+                    {favs.includes(f.id) && <svg viewBox="0 0 24 24" className={`absolute right-1.5 top-1.5 h-3 w-3 drop-shadow ${selected ? "text-white" : "text-cherry"}`} fill="currentColor" aria-hidden><path d={HEART} /></svg>}
                     <span className="w-full truncate text-center">{f.name}</span>
                   </button>
                 );
@@ -88,13 +186,15 @@ export function FilterTray(p: FilterProps) {
           </div>
         ))}
       </div>
+
       <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
         <label className="flex min-w-[12rem] flex-1 items-center gap-3 text-sm">
           <span className="w-16 font-semibold">Strength</span>
           <input type="range" min={0} max={100} step={1} value={p.strength} disabled={p.disabled || p.filterId === "original"}
             onChange={(e) => p.onStrength(Number(e.target.value))} onPointerUp={(e) => p.onStrengthCommit(Number((e.target as HTMLInputElement).value))}
             onKeyUp={(e) => p.onStrengthCommit(Number((e.target as HTMLInputElement).value))}
-            className="flex-1 accent-cherry" aria-valuetext={`${p.strength}%`} />
+            onDoubleClick={() => { p.onStrength(100); p.onStrengthCommit(100); }}
+            className="flex-1 accent-cherry" aria-valuetext={`${p.strength}%`} title="Double-click to reset" />
           <span className="w-10 text-right tabular-nums">{p.strength}%</span>
         </label>
         <label className="flex items-center gap-2 text-sm font-semibold">
@@ -116,7 +216,7 @@ export function EffectsPanel({ fx, disabled, onChange, onCommit }: EffectsProps)
     { key: "starlight" as const, name: "Starlight", desc: "Subtle gold stars around everyone." },
     { key: "butterflies" as const, name: "Butterflies", desc: "Fluttering butterflies along the edges." },
     { key: "petals" as const, name: "Sakura Petals", desc: "Pink petals drifting down the frame." },
-    { key: "snow" as const, name: "Snowfall", desc: "Soft snow for a Pasko mood." },
+    { key: "snow" as const, name: "Snowfall", desc: "Soft, slow snowflakes drifting down." },
     { key: "bubbles" as const, name: "Bubbles", desc: "Glassy bubbles rising at the sides." },
     { key: "confetti" as const, name: "Confetti", desc: "Party confetti raining down." },
     { key: "glitter" as const, name: "Glitter", desc: "Tiny twinkles all over, like a sparkle filter." },
@@ -200,17 +300,27 @@ function AccessoryThumb({ id }: { id: AccessoryId }) {
   useEffect(() => {
     const c = ref.current;
     if (!c) return;
-    const w = 90, h = 120;
+    let alive = true;
+    const w = 180, h = 240; // 2x for crisp Blender sprites
     c.width = w; c.height = h;
     const ctx = c.getContext("2d")!;
-    ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = "#fbe1da";
-    ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = "#f1c3a5";
-    ctx.beginPath(); ctx.ellipse(w * 0.5, h * 0.62, w * 0.27, h * 0.24, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = "#431820";
-    for (const s of [-1, 1]) { ctx.beginPath(); ctx.arc(w * 0.5 + s * w * 0.1, h * 0.58, 2.2, 0, Math.PI * 2); ctx.fill(); }
-    drawAccessory(ctx, id, DEMO_POSE, w, h);
+    const draw = () => {
+      ctx.clearRect(0, 0, w, h);
+      const bg = ctx.createLinearGradient(0, 0, 0, h);
+      bg.addColorStop(0, "#fde8e2"); bg.addColorStop(1, "#f7d3cb");
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = "#f1c3a5";
+      ctx.beginPath(); ctx.ellipse(w * 0.5, h * 0.62, w * 0.27, h * 0.24, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#431820";
+      for (const s of [-1, 1]) { ctx.beginPath(); ctx.arc(w * 0.5 + s * w * 0.1, h * 0.58, 4.4, 0, Math.PI * 2); ctx.fill(); }
+      ctx.strokeStyle = "#431820"; ctx.lineWidth = 3; ctx.lineCap = "round";
+      ctx.beginPath(); ctx.arc(w * 0.5, h * 0.7, w * 0.06, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+      drawAccessory(ctx, id, DEMO_POSE, w, h);
+    };
+    draw();
+    if (isSpriteAccessory(id)) void loadAccessorySprites().then(() => { if (alive) draw(); });
+    return () => { alive = false; };
   }, [id]);
   return <canvas ref={ref} className="aspect-[3/4] w-full rounded-xl" aria-hidden />;
 }

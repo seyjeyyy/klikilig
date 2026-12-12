@@ -42,8 +42,13 @@ h1, h2, h3, .font-serif { font-family: var(--font-serif); font-weight: 400; }
 .paper { background-color: var(--color-cream);
   background-image: radial-gradient(rgba(67,24,32,.035) 1px, transparent 1px); background-size: 4px 4px; }
 
+@keyframes marquee { to { transform: translateX(-100%); } }
+@keyframes floaty { 0%, 100% { transform: translateY(0) rotate(var(--r, 0deg)); } 50% { transform: translateY(-10px) rotate(var(--r, 0deg)); } }
+
 .no-scrollbar::-webkit-scrollbar { display: none; }
 .no-scrollbar { scrollbar-width: none; }
+
+html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }

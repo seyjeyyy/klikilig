@@ -5,37 +5,55 @@
  */
 import type { FacePose } from "./face";
 
-export const ACCESSORY_GROUPS = ["Animals", "Hats", "Glasses", "Face"] as const;
+export const ACCESSORY_GROUPS = ["Buddies", "Animals", "Hats", "Glasses", "Face"] as const;
 export type AccessoryGroup = (typeof ACCESSORY_GROUPS)[number];
 
 export const ACCESSORIES = [
   { id: "none", name: "None", group: "" },
+  { id: "catselfie", name: "Cat Selfie", group: "Buddies" },
   { id: "cat", name: "Cat", group: "Animals" },
   { id: "puppy", name: "Puppy", group: "Animals" },
   { id: "bunny", name: "Bunny", group: "Animals" },
-  { id: "bear", name: "Bear", group: "Animals" },
   { id: "fox", name: "Fox", group: "Animals" },
   { id: "panda", name: "Panda", group: "Animals" },
   { id: "shark", name: "Shark", group: "Animals" },
   { id: "whale", name: "Whale", group: "Animals" },
+  { id: "koala", name: "Koala", group: "Animals" },
+  { id: "tiger", name: "Tiger", group: "Animals" },
+  { id: "mouse", name: "Mouse", group: "Animals" },
+  { id: "deer", name: "Deer", group: "Animals" },
+  { id: "frog", name: "Frog", group: "Animals" },
   { id: "flowers", name: "Flower Crown", group: "Hats" },
   { id: "bow", name: "Big Bow", group: "Hats" },
-  { id: "cap", name: "Cap", group: "Hats" },
   { id: "beanie", name: "Beanie", group: "Hats" },
   { id: "tophat", name: "Top Hat", group: "Hats" },
   { id: "party", name: "Party Hat", group: "Hats" },
-  { id: "crown", name: "Crown", group: "Hats" },
   { id: "cowboy", name: "Cowboy Hat", group: "Hats" },
-  { id: "shades", name: "Shades", group: "Glasses" },
+  { id: "chef", name: "Chef Hat", group: "Hats" },
+  { id: "graduation", name: "Grad Cap", group: "Hats" },
+  { id: "beret", name: "Beret", group: "Hats" },
+  { id: "tiara", name: "Tiara", group: "Hats" },
+  { id: "headphones", name: "Headphones", group: "Hats" },
+  { id: "propeller", name: "Propeller Cap", group: "Hats" },
+  { id: "bucket", name: "Bucket Hat", group: "Hats" },
   { id: "heartshades", name: "Heart Shades", group: "Glasses" },
-  { id: "starshades", name: "Star Shades", group: "Glasses" },
   { id: "nerd", name: "Round Glasses", group: "Glasses" },
+  { id: "aviator", name: "Aviators", group: "Glasses" },
+  { id: "cateye", name: "Cat-Eye", group: "Glasses" },
+  { id: "glasses3d", name: "3D Glasses", group: "Glasses" },
+  { id: "goggles", name: "Ski Goggles", group: "Glasses" },
+  { id: "monocle", name: "Monocle", group: "Glasses" },
+  { id: "pixelshades", name: "Pixel Shades", group: "Glasses" },
   { id: "mustache", name: "Mustache", group: "Face" },
   { id: "beard", name: "Beard", group: "Face" },
   { id: "masquerade", name: "Masquerade", group: "Face" },
-  { id: "heromask", name: "Hero Mask", group: "Face" },
   { id: "clown", name: "Clown Nose", group: "Face" },
   { id: "freckles", name: "Freckles", group: "Face" },
+  { id: "lips", name: "Kiss Lips", group: "Face" },
+  { id: "bandaid", name: "Bandage", group: "Face" },
+  { id: "heartcheeks", name: "Heart Cheeks", group: "Face" },
+  { id: "necklace", name: "Gold Chain", group: "Face" },
+  { id: "tears", name: "Happy Tears", group: "Face" },
 ] as const;
 export type AccessoryId = (typeof ACCESSORIES)[number]["id"];
 export const isAccessory = (v: unknown): v is AccessoryId => ACCESSORIES.some((a) => a.id === v);
@@ -46,8 +64,56 @@ export const isAccessory = (v: unknown): v is AccessoryId => ACCESSORIES.some((a
  * Hats and Glasses (they sit in the same spot); Face items mix freely.
  */
 export const MAX_WORN = 6;
-const GROUP_RANK: Record<string, number> = { Face: 0, Glasses: 1, Animals: 2, Hats: 3 };
-const SINGLE_GROUPS = new Set(["Animals", "Hats", "Glasses"]);
+const GROUP_RANK: Record<string, number> = { Face: 0, Glasses: 1, Animals: 2, Hats: 4, Buddies: 9 };
+const SINGLE_GROUPS = new Set(["Buddies", "Animals", "Hats", "Glasses"]);
+
+/**
+ * 3D accessories modelled and rendered in Blender (blender/klikilig_accessories.py).
+ * Each part is a square PNG in /public/accessories, centred on an anchor and
+ * `size` face-widths wide (glasses scale with the distance between the eyes).
+ */
+type Anchor = "top" | "eyes" | "nose" | "mouth" | "chin" | "frame";
+type SpritePart = { file: string; anchor: Anchor; size: number };
+const SPRITES: Partial<Record<string, SpritePart[]>> = {
+  chef: [{ file: "chef", anchor: "top", size: 1.6 }],
+  graduation: [{ file: "graduation", anchor: "top", size: 1.7 }], cowboy: [{ file: "cowboy", anchor: "top", size: 1.9 }],
+  beret: [{ file: "beret", anchor: "top", size: 1.6 }],
+  tiara: [{ file: "tiara", anchor: "top", size: 1.3 }], headphones: [{ file: "headphones", anchor: "top", size: 1.6 }],
+  propeller: [{ file: "propeller", anchor: "top", size: 1.5 }], bucket: [{ file: "bucket", anchor: "top", size: 1.8 }],
+  koala: [{ file: "koala", anchor: "top", size: 1.6 }, { file: "koala-nose", anchor: "nose", size: 0.5 }],
+  tiger: [{ file: "tiger", anchor: "top", size: 1.2 }, { file: "tiger-nose", anchor: "nose", size: 1.0 }],
+  mouse: [{ file: "mouse", anchor: "top", size: 1.6 }, { file: "mouse-nose", anchor: "nose", size: 0.9 }],
+  deer: [{ file: "deer", anchor: "top", size: 1.6 }, { file: "deer-nose", anchor: "nose", size: 0.4 }],
+  frog: [{ file: "frog", anchor: "top", size: 1.0 }],
+  aviator: [{ file: "aviator", anchor: "eyes", size: 1.1 }], cateye: [{ file: "cateye", anchor: "eyes", size: 1.0 }],
+  glasses3d: [{ file: "glasses3d", anchor: "eyes", size: 1.1 }], goggles: [{ file: "goggles", anchor: "eyes", size: 1.5 }],
+  monocle: [{ file: "monocle", anchor: "eyes", size: 1.4 }], pixelshades: [{ file: "pixelshades", anchor: "eyes", size: 1.1 }],
+  lips: [{ file: "lips", anchor: "mouth", size: 0.5 }],
+  bandaid: [{ file: "bandaid", anchor: "nose", size: 1.0 }], heartcheeks: [{ file: "heartcheeks", anchor: "nose", size: 1.0 }],
+  // "frame": drawn over the whole 3:4 tile (a buddy in front of the camera), no face needed.
+  // catselfie.png is a real cat photo cutout built by scripts/build-catselfie.mjs.
+  catselfie: [{ file: "catselfie", anchor: "frame", size: 1 }],
+  necklace: [{ file: "necklace", anchor: "chin", size: 1.1 }], tears: [{ file: "tears", anchor: "eyes", size: 1.0 }],
+};
+const spriteImgs = new Map<string, HTMLImageElement>();
+let spritesLoading: Promise<void> | null = null;
+function spriteImg(file: string): HTMLImageElement | null {
+  if (typeof Image === "undefined") return null;
+  let img = spriteImgs.get(file);
+  if (!img) { img = new Image(); img.decoding = "async"; img.src = `/accessories/${file}.png`; spriteImgs.set(file, img); }
+  return img.complete && img.naturalWidth > 0 ? img : null;
+}
+/** Preload every Blender sprite (call when the accessory tray opens). */
+export function loadAccessorySprites(): Promise<void> {
+  if (typeof Image === "undefined") return Promise.resolve();
+  spritesLoading ??= Promise.all(Object.values(SPRITES).flat().map((p) => new Promise<void>((resolve) => {
+    spriteImg(p!.file);
+    const img = spriteImgs.get(p!.file)!;
+    if (img.complete) resolve(); else { img.onload = () => resolve(); img.onerror = () => resolve(); }
+  }))).then(() => undefined);
+  return spritesLoading;
+}
+export const isSpriteAccessory = (id: string) => !!SPRITES[id];
 const groupOf = (id: string) => ACCESSORIES.find((a) => a.id === id)?.group ?? "";
 
 export function parseAccessories(v: unknown): AccessoryId[] {
@@ -65,7 +131,6 @@ export function toggleAccessory(set: string, id: AccessoryId): string {
   if (ids.includes(id)) return joinAccessories(ids.filter((x) => x !== id));
   const g = groupOf(id);
   const kept = SINGLE_GROUPS.has(g) ? ids.filter((x) => groupOf(x) !== g) : ids;
-  if (id === "masquerade" || id === "heromask") return joinAccessories([...kept.filter((x) => x !== "masquerade" && x !== "heromask"), id].slice(-MAX_WORN));
   return joinAccessories([...kept, id].slice(-MAX_WORN));
 }
 
@@ -74,9 +139,12 @@ export const clearGroup = (set: string, group: string) => joinAccessories(parseA
 
 /** Draw every accessory in the set, back to front (beard under mustache, hats on top). */
 export function drawAccessory(ctx: Ctx, set: string, pose: FacePose | null, w: number, h: number) {
-  if (!pose) return;
   const order = (id: string) => (GROUP_RANK[groupOf(id)] ?? 0) * 100 + (id === "beard" ? -1 : ACCESSORIES.findIndex((a) => a.id === id));
-  for (const id of parseAccessories(set).sort((a, b) => order(a) - order(b))) drawOne(ctx, id, pose, w, h);
+  for (const id of parseAccessories(set).sort((a, b) => order(a) - order(b))) {
+    const parts = SPRITES[id];
+    if (parts?.[0].anchor === "frame") { const img = spriteImg(parts[0].file); if (img?.complete && img.naturalWidth) ctx.drawImage(img, 0, 0, w, h); continue; }
+    if (pose) drawOne(ctx, id, pose, w, h);
+  }
 }
 
 type Ctx = CanvasRenderingContext2D;
@@ -126,15 +194,6 @@ function heartPath(ctx: Ctx, x: number, y: number, r: number) {
   ctx.closePath();
 }
 
-function starPath(ctx: Ctx, x: number, y: number, r: number, points = 5, inner = 0.5) {
-  ctx.beginPath();
-  for (let i = 0; i < points * 2; i++) {
-    const a = -Math.PI / 2 + (i * Math.PI) / points, rr = i % 2 ? r * inner : r;
-    if (i) ctx.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr); else ctx.moveTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr);
-  }
-  ctx.closePath();
-}
-
 function shine(ctx: Ctx, x: number, y: number, r: number) {
   ctx.fillStyle = "rgba(255,255,255,.55)";
   ctx.beginPath(); ctx.ellipse(x - r * 0.35, y - r * 0.35, r * 0.22, r * 0.12, -0.6, 0, Math.PI * 2); ctx.fill();
@@ -168,6 +227,20 @@ function drawOne(ctx: Ctx, id: AccessoryId, pose: FacePose, w: number, h: number
   const eyeD = Math.max(u * 0.2, Math.abs(eB.x - eA.x));
   const hatY = eyeY * 0.34; // hat band sits on the forehead
   const ink = "rgba(40,16,22,.55)";
+
+  const parts = SPRITES[id];
+  if (parts) {
+    const at: Record<Anchor, { x: number; y: number }> = { top: { x: 0, y: 0 }, eyes: { x: eyeX, y: eyeY }, nose: { x: nx, y: ny }, mouth: mo, chin: ch, frame: { x: 0, y: 0 } };
+    for (const p of parts) {
+      const img = spriteImg(p.file);
+      if (!img) continue;
+      const unit = p.anchor === "eyes" ? eyeD / 0.42 : u;
+      const S = p.size * unit, c = at[p.anchor];
+      ctx.drawImage(img, c.x - S / 2, c.y - S / 2, S, S);
+    }
+    ctx.restore();
+    return;
+  }
 
   switch (id) {
     case "cat":
@@ -205,14 +278,6 @@ function drawOne(ctx: Ctx, id: AccessoryId, pose: FacePose, w: number, h: number
       ear(ctx, u * 0.18, 0, u * 0.22, u * 0.75, 0.2, "#ffffff", "#ffb7c9");
       ctx.save(); ctx.translate(nx, ny);
       ctx.fillStyle = "#ff9fb2"; ctx.beginPath(); ctx.ellipse(0, 0, u * 0.045, u * 0.032, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.restore();
-      ctx.save(); ctx.translate(0, ny - u * 0.4); blush(ctx, u); ctx.restore();
-      break;
-    case "bear":
-      ear(ctx, -u * 0.36, u * 0.06, u * 0.26, u * 0.26, 0, "#8a5a44", "#d9a98a", true);
-      ear(ctx, u * 0.36, u * 0.06, u * 0.26, u * 0.26, 0, "#8a5a44", "#d9a98a", true);
-      ctx.save(); ctx.translate(nx, ny);
-      ctx.fillStyle = "#3a2420"; ctx.beginPath(); ctx.ellipse(0, 0, u * 0.07, u * 0.05, 0, 0, Math.PI * 2); ctx.fill();
       ctx.restore();
       ctx.save(); ctx.translate(0, ny - u * 0.4); blush(ctx, u); ctx.restore();
       break;
@@ -291,17 +356,14 @@ function drawOne(ctx: Ctx, id: AccessoryId, pose: FacePose, w: number, h: number
       break;
     }
 
-    case "shades":
     case "heartshades":
-    case "starshades":
     case "nerd": {
       const r = eyeD * 0.42;
-      const frame = id === "heartshades" ? "#e0314f" : id === "starshades" ? "#f2a900" : id === "nerd" ? "#2b1a1e" : "#1b1416";
+      const frame = id === "heartshades" ? "#e0314f" : id === "nerd" ? "#2b1a1e" : "#1b1416";
       const lensFill = (x: number, y: number) => {
         if (id === "nerd") return "rgba(200,230,255,.25)";
         const g = ctx.createLinearGradient(x, y - r, x, y + r);
         if (id === "heartshades") { g.addColorStop(0, "#ff5c8a"); g.addColorStop(1, "#b3123a"); }
-        else if (id === "starshades") { g.addColorStop(0, "#ffd84d"); g.addColorStop(1, "#ff8a1f"); }
         else { g.addColorStop(0, "#3a3438"); g.addColorStop(1, "#08060a"); }
         return g;
       };
@@ -315,7 +377,6 @@ function drawOne(ctx: Ctx, id: AccessoryId, pose: FacePose, w: number, h: number
       for (const e of [eA, eB]) {
         const y = eyeY;
         if (id === "heartshades") heartPath(ctx, e.x, y, r * 0.85);
-        else if (id === "starshades") starPath(ctx, e.x, y, r * 1.15, 5, 0.55);
         else if (id === "nerd") { ctx.beginPath(); ctx.arc(e.x, y, r * 0.95, 0, Math.PI * 2); }
         else { ctx.beginPath(); ctx.roundRect(e.x - r * 1.05, y - r * 0.7, r * 2.1, r * 1.45, [r * 0.35, r * 0.35, r * 0.8, r * 0.8]); }
         ctx.fillStyle = lensFill(e.x, y); ctx.fill(); ctx.stroke();
@@ -324,18 +385,6 @@ function drawOne(ctx: Ctx, id: AccessoryId, pose: FacePose, w: number, h: number
       break;
     }
 
-    case "cap": {
-      ctx.fillStyle = "#e0314f"; ctx.strokeStyle = ink; ctx.lineWidth = Math.max(1, u * 0.015);
-      ctx.beginPath(); ctx.ellipse(0, hatY, u * 0.56, u * 0.52, 0, Math.PI, 0); ctx.closePath(); ctx.fill(); ctx.stroke();
-      ctx.strokeStyle = "rgba(255,255,255,.35)";
-      for (const s of [-0.5, 0, 0.5]) { ctx.beginPath(); ctx.moveTo(0, hatY - u * 0.52); ctx.quadraticCurveTo(s * u * 0.5, hatY - u * 0.3, s * u * 0.62, hatY); ctx.stroke(); }
-      ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(0, hatY - u * 0.52, u * 0.04, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = "#b51f3c"; ctx.strokeStyle = ink;
-      ctx.beginPath(); ctx.ellipse(0, hatY + u * 0.01, u * 0.66, u * 0.13, 0, 0, Math.PI); ctx.lineTo(-u * 0.56, hatY); ctx.closePath(); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.roundRect(-u * 0.13, hatY - u * 0.3, u * 0.26, u * 0.16, u * 0.04); ctx.fill();
-      ctx.fillStyle = "#e0314f"; heartPath(ctx, 0, hatY - u * 0.22, u * 0.05); ctx.fill();
-      break;
-    }
     case "beanie": {
       ctx.fillStyle = "#6c5ce7"; ctx.strokeStyle = ink; ctx.lineWidth = Math.max(1, u * 0.015);
       ctx.beginPath(); ctx.ellipse(0, hatY, u * 0.55, u * 0.58, 0, Math.PI, 0); ctx.closePath(); ctx.fill(); ctx.stroke();
@@ -370,20 +419,6 @@ function drawOne(ctx: Ctx, id: AccessoryId, pose: FacePose, w: number, h: number
       ctx.fillStyle = "#5ad1c4";
       for (let i = 0; i < 8; i++) { const a = (i / 8) * Math.PI * 2; ctx.beginPath(); ctx.arc(Math.cos(a) * u * 0.05, -hgt + Math.sin(a) * u * 0.05, u * 0.05, 0, Math.PI * 2); ctx.fill(); }
       ctx.restore();
-      break;
-    }
-    case "crown": {
-      const bw = u * 0.42, bh = u * 0.32, y0 = hatY - u * 0.02;
-      const g = ctx.createLinearGradient(0, y0 - bh, 0, y0);
-      g.addColorStop(0, "#ffe680"); g.addColorStop(1, "#e0a400");
-      ctx.beginPath(); ctx.moveTo(-bw, y0);
-      ctx.lineTo(-bw, y0 - bh * 0.7); ctx.lineTo(-bw * 0.55, y0 - bh * 0.35); ctx.lineTo(-bw * 0.28, y0 - bh * 1.05);
-      ctx.lineTo(0, y0 - bh * 0.4); ctx.lineTo(bw * 0.28, y0 - bh * 1.05); ctx.lineTo(bw * 0.55, y0 - bh * 0.35);
-      ctx.lineTo(bw, y0 - bh * 0.7); ctx.lineTo(bw, y0); ctx.closePath();
-      ctx.fillStyle = g; ctx.fill(); ctx.strokeStyle = "#a86f00"; ctx.lineWidth = Math.max(1, u * 0.015); ctx.stroke();
-      const gems: [number, string][] = [[-bw * 0.6, "#5ad1c4"], [0, "#e0314f"], [bw * 0.6, "#6c5ce7"]];
-      for (const [x, c] of gems) { ctx.fillStyle = c; ctx.beginPath(); ctx.arc(x, y0 - bh * 0.2, u * 0.04, 0, Math.PI * 2); ctx.fill(); }
-      for (const x of [-bw, -bw * 0.28, bw * 0.28, bw]) { ctx.fillStyle = "#fff6c8"; ctx.beginPath(); ctx.arc(x, y0 - bh * (Math.abs(x) === bw ? 0.72 : 1.07), u * 0.03, 0, Math.PI * 2); ctx.fill(); }
       break;
     }
     case "cowboy": {
@@ -436,8 +471,7 @@ function drawOne(ctx: Ctx, id: AccessoryId, pose: FacePose, w: number, h: number
       for (let i = 0; i < 14; i++) { const x = -u * 0.4 + (i / 13) * u * 0.8; ctx.beginPath(); ctx.moveTo(x, mo.y + u * 0.08); ctx.lineTo(x * 0.9, mo.y + u * 0.18); ctx.stroke(); }
       break;
     }
-    case "masquerade":
-    case "heromask": {
+    case "masquerade": {
       const r = eyeD * 0.5, y = eyeY;
       ctx.beginPath();
       ctx.moveTo(eA.x - r * 1.6, y - r * 0.6);
